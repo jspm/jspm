@@ -1542,14 +1542,18 @@ export class Generator {
 
     const primaries = Object.keys(this.traceMap.installer!.installs.primary);
     for (const name of pkgNames ?? []) {
-      if (!primaries.includes(name))
+      if (!primaries.includes(name) && !this.traceMap.hasBuiltinPin(name))
         throw new JspmError(
           `No "imports" package entry for "${name}" to update. Note update takes package names not package specifiers.`
         );
     }
 
-    // Matching the behaviour of "npm update":
-    return this._reinstall(pkgNames ?? primaries, pkgNames ? 'latest-primaries' : 'latest-all');
+    // Matching the behaviour of "npm update", where the pin of a builtin name
+    // has no lock to update and stays as given:
+    return this._reinstall(
+      pkgNames?.filter(name => primaries.includes(name)) ?? primaries,
+      pkgNames ? 'latest-primaries' : 'latest-all'
+    );
   }
 
   async uninstall(names: string | string[]) {

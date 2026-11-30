@@ -1021,6 +1021,7 @@ export class Generator {
     if (typeof specifier === 'string') specifier = [specifier];
     let error = false;
     await this.traceMap.processInputMap;
+    this.traceMap.installer!.freeze = true;
     // Link takes module specifiers as a browser imports them, so package
     // targets with a version or a subpath prefix are rejected
     for (const s of specifier) {
@@ -1350,6 +1351,7 @@ export class Generator {
     mode?: InstallMode
   ): Promise<{ staticDeps: string[]; dynamicDeps: string[] }> {
     await this.traceMap.processInputMap; // don't race input processing
+    this.traceMap.installer!.freeze = mode === 'freeze';
 
     // Without arguments, reinstall all top-level locks. To match the behaviour
     // of an argumentless `npm install`, existing resolutions are used for
@@ -1445,6 +1447,7 @@ export class Generator {
   // install mode, then retraces their top-level imports
   private async _reinstall(names: string[], mode: InstallMode) {
     const { installs, constraints } = this.traceMap.installer!;
+    this.traceMap.installer!.freeze = mode === 'freeze';
     await Promise.all(
       names.map(name => {
         // URL locks carry no versioning information so are reinstalled as-is
@@ -1487,6 +1490,7 @@ export class Generator {
   // importer and are traced tolerantly.
   private async _trace(imports: string[], mode: InstallMode, unknownImports: Set<string>) {
     const { roots } = this.traceMap;
+    this.traceMap.installer!.freeze = mode === 'freeze';
     imports = await this.traceMap.expandRoots(imports, unknownImports);
     await Promise.all(
       imports.map(async impt => {

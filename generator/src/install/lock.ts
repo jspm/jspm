@@ -97,24 +97,36 @@ export async function getFlattenedResolution(
   pkgScope: `${string}/`,
   flattenedSubpath: `.${string}`,
   semverCompatible = false,
-  inRange: ((installUrl: string) => Promise<boolean>) | null = null
-): Promise<InstalledResolution | null> {
+  inRange: ((installUrl: string) => Promise<boolean>) | null = null,
+  // the longest matching pin as in import map resolution, over the first in pin order
+  longest = false
+  // split: the pins of the package in the flattened scope are for more than one version
+): Promise<{ resolution: InstalledResolution; split: boolean } | null> {
   // no current scope -> check the flattened scopes
   const parentScopes = enumerateParentScopes(pkgScope);
   for (const scopeUrl of parentScopes) {
     if (!resolutions.flattened[scopeUrl]) continue;
     const flatResolutions = resolutions.flattened[scopeUrl][name];
     if (!flatResolutions) continue;
+    // The longest matching pin is the exact pin of the subpath over a prefix
+    // pin, and a longer prefix over a shorter
+    let match: FlatInstalledResolution | null = null;
     for (const flatResolution of flatResolutions) {
-      if (
-        flatResolution.export === flattenedSubpath ||
-        (flatResolution.export.endsWith('/') && flattenedSubpath.startsWith(flatResolution.export))
-      ) {
-        if (semverCompatible && inRange && !(await inRange(flatResolution.resolution.installUrl))) {
-          continue;
-        }
-        return flatResolution.resolution;
-      }
+      const pin = flatResolution.export;
+      if (pin !== flattenedSubpath && !(pin.endsWith('/') && flattenedSubpath.startsWith(pin)))
+        continue;
+      if (match && match.export.length >= pin.length) continue;
+      if (semverCompatible && inRange && !(await inRange(flatResolution.resolution.installUrl)))
+        continue;
+      match = flatResolution;
+      if (!longest) break;
+    }
+    if (match) {
+      const { resolution } = match;
+      return {
+        resolution,
+        split: flatResolutions.some(pin => pin.resolution.installUrl !== resolution.installUrl)
+      };
     }
   }
   return null;

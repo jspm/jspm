@@ -1026,6 +1026,26 @@ export default class TraceMap {
       }
     }
 
+    // Enclosing scope override, for scopes above the package like a CDN-wide scope
+    for (const [scope, url] of scopeMatches) {
+      if (url.startsWith(parentPkgUrl)) continue;
+      const mapMatch = getMapMatch(specifier, this.inputMap.scopes[scope]);
+      if (mapMatch) {
+        const resolved = await this.resolver.realPath(
+          resolveUrl(
+            this.inputMap.scopes[scope][mapMatch] + specifier.slice(mapMatch.length),
+            this.inputMap.mapUrl,
+            this.inputMap.rootUrl!
+          )
+        );
+        this.log?.(
+          'tracemap/resolve',
+          `${specifier} ${parentUrl} -> ${resolved} (enclosing scope resolution)`
+        );
+        return resolved;
+      }
+    }
+
     // User import overrides
     const userImportsMatch = getMapMatch(specifier, this.inputMap.imports);
     const userImportsResolved = userImportsMatch

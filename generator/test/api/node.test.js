@@ -100,3 +100,19 @@ import assert from 'assert';
     }/nodelibs/browser/process-production.js`
   );
 }
+
+{
+  // A node: name outside of the known builtins resolves to the empty module, as do its subpaths
+  const generator = new Generator({
+    env: ['production', 'browser']
+  });
+
+  await generator.link(['node:test', 'node:test/reporters', 'node:fs/promises']);
+
+  const json = generator.getMap();
+  const core = `https://ga.jspm.io/npm:@jspm/core@${(await lookup('@jspm/core')).resolved.version}`;
+
+  assert.strictEqual(json.imports['node:test'], `${core}/nodelibs/@empty.js`);
+  assert.strictEqual(json.imports['node:test/reporters'], `${core}/nodelibs/@empty.js`);
+  assert.strictEqual(json.imports['node:fs/promises'], `${core}/nodelibs/browser/fs/promises.js`);
+}

@@ -1108,7 +1108,7 @@ export default class TraceMap {
       const resolved = await this.resolver.realPath(
         await this.resolver.resolveExport(
           installUrl,
-          (builtin.subpath + subpath.slice(1)) as `.${string}`,
+          builtin.subpath,
           cjsEnv,
           false,
           specifier,

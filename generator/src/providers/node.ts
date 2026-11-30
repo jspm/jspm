@@ -102,9 +102,6 @@ export function resolveBuiltin(
     return `node:${builtin}`;
   }
 
-  // Strip the subpath for subpathed builtins
-  if (builtin.includes('/')) builtin = builtin.split('/')[0];
-
   return {
     target: {
       registry: 'npm',
@@ -112,7 +109,10 @@ export function resolveBuiltin(
       range: new SemverRange('*'),
       unstable: true
     },
-    subpath: `./nodelibs/${builtin}`
+    // A name outside of the known builtin set is the empty module, as are its subpaths
+    subpath: nodeBuiltinSet.has(builtin.split('/')[0])
+      ? `./nodelibs/${builtin}`
+      : './nodelibs/@empty'
   };
 }
 

@@ -98,7 +98,8 @@ export async function getFlattenedResolution(
   flattenedSubpath: `.${string}`,
   semverCompatible = false,
   inRange: ((installUrl: string) => Promise<boolean>) | null = null
-): Promise<InstalledResolution | null> {
+  // split: the pins of the package in the flattened scope are for more than one version
+): Promise<{ resolution: InstalledResolution; split: boolean } | null> {
   // no current scope -> check the flattened scopes
   const parentScopes = enumerateParentScopes(pkgScope);
   for (const scopeUrl of parentScopes) {
@@ -117,7 +118,13 @@ export async function getFlattenedResolution(
         continue;
       match = flatResolution;
     }
-    if (match) return match.resolution;
+    if (match) {
+      const { resolution } = match;
+      return {
+        resolution,
+        split: flatResolutions.some(pin => pin.resolution.installUrl !== resolution.installUrl)
+      };
+    }
   }
   return null;
 }

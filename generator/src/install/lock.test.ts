@@ -176,12 +176,40 @@ const r = g.traceMap.resolver;
     ['./esm/addDays/index.js', '2.29.0'],
     ['./addDays', '2.28.0']
   ] as const) {
-    const resolution = await getFlattenedResolution(
+    const flattened = await getFlattenedResolution(
       installs,
       'date-fns',
       'https://ga.jspm.io/npm:react-date-range@1.4.0/',
       subpath
     );
-    strictEqual(resolution?.installUrl, `https://ga.jspm.io/npm:date-fns@${version}/`);
+    deepStrictEqual(flattened, {
+      resolution: { installUrl: `https://ga.jspm.io/npm:date-fns@${version}/` },
+      split: true
+    });
   }
+
+  // pins of one version are not split, whatever the other packages of the scope
+  const single = new Generator({
+    mapUrl: rootUrl.href,
+    inputMap: {
+      scopes: {
+        'https://ga.jspm.io/': {
+          'date-fns/': 'https://ga.jspm.io/npm:date-fns@2.30.0/',
+          'date-fns/differenceInDays':
+            'https://ga.jspm.io/npm:date-fns@2.30.0/esm/differenceInDays/index.js',
+          lodash: 'https://ga.jspm.io/npm:lodash@4.17.21/lodash.js'
+        }
+      }
+    }
+  });
+  await single.traceMap.processInputMap;
+  deepStrictEqual(
+    await getFlattenedResolution(
+      single.traceMap.installer!.installs,
+      'date-fns',
+      'https://ga.jspm.io/npm:react-date-range@1.4.0/',
+      './differenceInDays'
+    ),
+    { resolution: { installUrl: 'https://ga.jspm.io/npm:date-fns@2.30.0/' }, split: false }
+  );
 }

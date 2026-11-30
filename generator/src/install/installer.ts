@@ -112,6 +112,8 @@ export class Installer {
   private _pkgsByKey: Map<string, ExactPackage[]> | null = null;
   // Index of constraints by registry:name for fast lookup
   private _constraintsByKey: Map<string, PackageConstraint[]> | null = null;
+  // The scope locks made by installs, as opposed to those of the input map
+  private installed = new WeakSet<InstalledResolution>();
 
   constructor(
     baseUrl: `${string}/`,
@@ -451,6 +453,31 @@ export class Installer {
       !!pjsonTarget &&
       ((isTopLevel && mode.includes('latest')) || (!isTopLevel && mode === 'latest-all'));
 
+    // Pick up resolutions from flattened scopes like 'https://ga.jspm.io/"
+    // for secondary installs, if they're in range for the current pjson, or
+    // if we're in a freeze install:
+    const getFlattened = async () => {
+      if (isTopLevel || useLatestPjsonTarget || this.opts.inputMapFallbacks === false) return null;
+      const semverCompatible = this.opts.inputMapFallbacks === 'semver-compatible';
+      const flattened = await getFlattenedResolution(
+        this.installs,
+        pkgName,
+        versionScope!,
+        traceSubpath,
+        semverCompatible,
+        semverCompatible && pjsonTarget
+          ? async (installUrl: string) =>
+              this.inRange(installUrl, (pjsonTarget as InstallTarget).pkgTarget)
+          : null
+      );
+      return flattened &&
+        ((mode === 'freeze' && !semverCompatible) ||
+          (pjsonTarget &&
+            (await this.inRange(flattened.resolution.installUrl, pjsonTarget.pkgTarget))))
+        ? flattened
+        : null;
+    };
+
     // Find any existing locks in the version scope, making sure
     // locks are always in-range for their parent scope pjsons:
     const existingResolution = getResolution(
@@ -468,6 +495,10 @@ export class Installer {
           (pjsonTarget as InstallTarget).pkgTarget
         )))
     ) {
+      // A lock that an install made for the scope does not take over a subpath
+      // whose flattened pin is split from the other pins of the package
+      const flattened = this.installed.has(existingResolution) ? await getFlattened() : null;
+      if (flattened?.split) return flattened.resolution;
       this.log?.(
         'installer/install',
         `existing lock for ${pkgName} from ${parentUrl} in scope ${pkgScope} is ${JSON.stringify(
@@ -477,37 +508,17 @@ export class Installer {
       return existingResolution;
     }
 
-    // Pick up resolutions from flattened scopes like 'https://ga.jspm.io/"
-    // for secondary installs, if they're in range for the current pjson, or
-    // if we're in a freeze install:
-    if (!isTopLevel && this.opts.inputMapFallbacks !== false) {
-      const semverCompatible = this.opts.inputMapFallbacks === 'semver-compatible';
-      const flattenedResolution = await getFlattenedResolution(
-        this.installs,
-        pkgName,
-        versionScope!,
-        traceSubpath,
-        semverCompatible,
-        semverCompatible && pjsonTarget
-          ? async (installUrl: string) =>
-              this.inRange(installUrl, (pjsonTarget as InstallTarget).pkgTarget)
-          : null
-      );
-
-      if (
-        !useLatestPjsonTarget &&
-        flattenedResolution &&
-        ((mode === 'freeze' && !semverCompatible) ||
-          (pjsonTarget &&
-            (await this.inRange(flattenedResolution.installUrl, pjsonTarget.pkgTarget))))
-      ) {
+    const flattened = await getFlattened();
+    if (flattened) {
+      // The one lock of the scope cannot hold pins of the package for more
+      // than one version, where each subpath resolves through its own pin
+      if (!flattened.split)
         this.newInstalls = this.setResolution(
           pkgName,
-          flattenedResolution.installUrl,
+          flattened.resolution.installUrl,
           versionScope
         );
-        return flattenedResolution;
-      }
+      return flattened.resolution;
     }
 
     // Use the pjson target if it exists:
@@ -589,7 +600,8 @@ export class Installer {
       if (existing && existing.installUrl === installUrl) {
         changed = false;
       } else {
-        this.installs.secondary[pkgScope][name] = { installUrl };
+        const lock = (this.installs.secondary[pkgScope][name] = { installUrl });
+        if (!existing || this.installed.has(existing)) this.installed.add(lock);
         changed = true;
       }
     }

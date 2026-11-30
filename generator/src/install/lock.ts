@@ -392,6 +392,16 @@ export async function extractLockConstraintsAndMap(
   const pkgUrls = new Set<string>();
   const promises: Promise<PinLock | undefined>[] = [];
 
+  // A builtin name resolves to its polyfill package ahead of any lock of the
+  // name, so its pin to another package is a custom mapping and not a lock
+  const overridesBuiltin = (key: string, pkg: ExactPackage) => {
+    const builtin = resolver.resolveBuiltin(key);
+    return (
+      typeof builtin === 'object' &&
+      (builtin.target.registry !== pkg.registry || builtin.target.name !== pkg.name)
+    );
+  };
+
   for (let key of Object.keys(map.imports || {})) {
     promises.push(
       (async () => {
@@ -417,7 +427,7 @@ export async function extractLockConstraintsAndMap(
           // and there's a corresponding import/export map entry in that package,
           // then the resolution is standard and we can lock it:
           // Treat top-level package versions as a constraint.
-          if (parsedTarget) {
+          if (parsedTarget && !overridesBuiltin(key, parsedTarget.pkg)) {
             // Package "imports" and own-name resolutions don't constrain versions.
             if (key[0] === '#') return;
             return {
@@ -478,7 +488,7 @@ export async function extractLockConstraintsAndMap(
 
             pkgUrls.add(pkgUrl);
 
-            if (parsedTarget) {
+            if (parsedTarget && !overridesBuiltin(key, parsedTarget.pkg)) {
               // Imports resolutions that resolve as expected can be skipped (no resolution data)
               if (key[0] === '#') return;
               return {

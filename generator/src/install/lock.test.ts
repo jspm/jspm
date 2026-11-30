@@ -1,7 +1,7 @@
 // @ts-ignore
 import { ExactModule } from '@jspm/generator/install/package.js';
 // @ts-ignore
-import { translateProvider } from '@jspm/generator/install/lock.js';
+import { getFlattenedResolution, translateProvider } from '@jspm/generator/install/lock.js';
 import { Generator } from '@jspm/generator';
 // @ts-ignore
 import { encodeBase64 } from '@jspm/generator/common/b64.js';
@@ -148,5 +148,40 @@ const r = g.traceMap.resolver;
     );
     deepStrictEqual({ ...inputMap.scopes[master] }, { 'motion/react': subpath });
     strictEqual(inputMap.scopes[secondary], undefined);
+  }
+}
+
+{
+  /* a flattened scope resolves a subpath by its exact pin, then by the longest
+     of its prefix pins */
+  const g = new Generator({
+    mapUrl: rootUrl.href,
+    inputMap: {
+      scopes: {
+        'https://ga.jspm.io/': {
+          'date-fns/': 'https://ga.jspm.io/npm:date-fns@2.28.0/',
+          'date-fns/esm/': 'https://ga.jspm.io/npm:date-fns@2.29.0/esm/',
+          'date-fns/differenceInDays':
+            'https://ga.jspm.io/npm:date-fns@2.30.0/esm/differenceInDays/index.js',
+          'date-fns': 'https://ga.jspm.io/npm:date-fns@1.30.1/index.js'
+        }
+      }
+    }
+  });
+  await g.traceMap.processInputMap;
+  const { installs } = g.traceMap.installer!;
+  for (const [subpath, version] of [
+    ['.', '1.30.1'],
+    ['./differenceInDays', '2.30.0'],
+    ['./esm/addDays/index.js', '2.29.0'],
+    ['./addDays', '2.28.0']
+  ] as const) {
+    const resolution = await getFlattenedResolution(
+      installs,
+      'date-fns',
+      'https://ga.jspm.io/npm:react-date-range@1.4.0/',
+      subpath
+    );
+    strictEqual(resolution?.installUrl, `https://ga.jspm.io/npm:date-fns@${version}/`);
   }
 }

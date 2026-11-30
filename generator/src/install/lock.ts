@@ -105,17 +105,19 @@ export async function getFlattenedResolution(
     if (!resolutions.flattened[scopeUrl]) continue;
     const flatResolutions = resolutions.flattened[scopeUrl][name];
     if (!flatResolutions) continue;
+    // The longest matching pin is taken, as in import map resolution: the exact
+    // pin of the subpath over a prefix pin, and a longer prefix over a shorter
+    let match: FlatInstalledResolution | null = null;
     for (const flatResolution of flatResolutions) {
-      if (
-        flatResolution.export === flattenedSubpath ||
-        (flatResolution.export.endsWith('/') && flattenedSubpath.startsWith(flatResolution.export))
-      ) {
-        if (semverCompatible && inRange && !(await inRange(flatResolution.resolution.installUrl))) {
-          continue;
-        }
-        return flatResolution.resolution;
-      }
+      const pin = flatResolution.export;
+      if (pin !== flattenedSubpath && !(pin.endsWith('/') && flattenedSubpath.startsWith(pin)))
+        continue;
+      if (match && match.export.length >= pin.length) continue;
+      if (semverCompatible && inRange && !(await inRange(flatResolution.resolution.installUrl)))
+        continue;
+      match = flatResolution;
     }
+    if (match) return match.resolution;
   }
   return null;
 }

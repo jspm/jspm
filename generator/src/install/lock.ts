@@ -337,6 +337,19 @@ export function getConstraintFor(
   return installs;
 }
 
+/**
+ * Whether a pin is of a builtin name to a package other than its polyfill. The
+ * name resolves to the polyfill ahead of any lock of it, so the pin can only
+ * be held as a custom mapping.
+ */
+export function isBuiltinPin(key: string, pkg: ExactPackage, resolver: Resolver): boolean {
+  const builtin = resolver.resolveBuiltin(key);
+  return (
+    typeof builtin === 'object' &&
+    (builtin.target.registry !== pkg.registry || builtin.target.name !== pkg.name)
+  );
+}
+
 // A map pin of a package on a provider, applied to the locks in key order
 interface PinLock {
   key: string;
@@ -417,7 +430,7 @@ export async function extractLockConstraintsAndMap(
           // and there's a corresponding import/export map entry in that package,
           // then the resolution is standard and we can lock it:
           // Treat top-level package versions as a constraint.
-          if (parsedTarget) {
+          if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
             // Package "imports" and own-name resolutions don't constrain versions.
             if (key[0] === '#') return;
             return {
@@ -478,7 +491,8 @@ export async function extractLockConstraintsAndMap(
 
             pkgUrls.add(pkgUrl);
 
-            if (parsedTarget) {
+            // The custom mappings of a flattened scope are not read in resolution
+            if (parsedTarget && (flattened || !isBuiltinPin(key, parsedTarget.pkg, resolver))) {
               // Imports resolutions that resolve as expected can be skipped (no resolution data)
               if (key[0] === '#') return;
               return {

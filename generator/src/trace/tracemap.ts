@@ -12,6 +12,7 @@ import {
   mergeConstraints,
   mergeLocks,
   extractLockConstraintsAndMap,
+  isBuiltinPin,
   resolveScopeGroup,
   InstalledResolution
 } from '../install/lock.js';
@@ -485,17 +486,28 @@ export default class TraceMap {
   }
 
   // The retained pins of a top-level package: input pins of the package or its
-  // subpaths that its lock could not hold, as they were for another version.
-  // They are the custom mappings of its specifiers into that same package.
+  // subpaths that its lock could not hold, as they were for another version,
+  // or for a builtin name. They are the custom mappings of its specifiers into
+  // that same package, and of its builtin names into any package.
   private retainedPins(pkgName: string): string[] {
     const lock = this.installer!.installs.primary[pkgName];
     const pkg = lock && this.resolver.pm.parseUrlPkg(lock.installUrl)?.pkg;
-    if (!pkg) return [];
     return Object.keys(this.inputMap.imports).filter(key => {
       if (!isPlain(key) || parsePkg(key)?.pkgName !== pkgName) return false;
+      if (this.hasBuiltinPin(key)) return true;
       const target = this.resolver.pm.parseUrlPkg(this.inputTarget(key))?.pkg;
-      return target?.registry === pkg.registry && target.name === pkg.name;
+      return !!pkg && target?.registry === pkg.registry && target.name === pkg.name;
     });
+  }
+
+  /**
+   * Whether the specifier is the retained pin of a builtin name, which no
+   * lock of the name resolves.
+   */
+  hasBuiltinPin(key: string): boolean {
+    if (!isPlain(key) || !(key in this.inputMap.imports)) return false;
+    const target = this.resolver.pm.parseUrlPkg(this.inputTarget(key))?.pkg;
+    return !!target && isBuiltinPin(key, target, this.resolver);
   }
 
   private dropRetainedPin(key: string) {
@@ -512,6 +524,7 @@ export default class TraceMap {
     const pkgUrl = this.installer!.installs.primary[pkgName]?.installUrl;
     await Promise.all(
       this.retainedPins(pkgName).map(async key => {
+        if (this.hasBuiltinPin(key)) return;
         if (await this.hasExport(pkgUrl, parsePkg(key)!.subpath, key)) this.dropRetainedPin(key);
       })
     );

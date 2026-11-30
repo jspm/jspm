@@ -86,7 +86,7 @@ export function pkgToUrl(pkg: ExactPackage, layer: string): `${string}/` {
 export function resolveBuiltin(
   specifier: string,
   env: string[]
-): string | { target: PackageTarget; subpath: `./${string}`; exact?: boolean } | undefined {
+): string | { target: PackageTarget; subpath: `./${string}` } | undefined {
   let builtin = specifier.startsWith('node:')
     ? specifier.slice(5)
     : nodeBuiltinSet.has(specifier)
@@ -102,20 +102,18 @@ export function resolveBuiltin(
     return `node:${builtin}`;
   }
 
-  // Strip the subpath for subpathed builtins
-  if (builtin.includes('/')) builtin = builtin.split('/')[0];
-
-  const target = {
-    registry: 'npm',
-    name: '@jspm/core',
-    range: new SemverRange('*'),
-    unstable: true
+  return {
+    target: {
+      registry: 'npm',
+      name: '@jspm/core',
+      range: new SemverRange('*'),
+      unstable: true
+    },
+    // A name outside of the known builtin set is the empty module, as are its subpaths
+    subpath: nodeBuiltinSet.has(builtin.split('/')[0])
+      ? `./nodelibs/${builtin}`
+      : './nodelibs/@empty'
   };
-
-  // A builtin without a polyfill is the empty module, as are its subpaths
-  if (!nodeBuiltinSet.has(builtin)) return { target, subpath: './nodelibs/@empty', exact: true };
-
-  return { target, subpath: `./nodelibs/${builtin}` };
 }
 
 // Special "." export means a file package (not a folder package)

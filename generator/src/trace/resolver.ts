@@ -145,7 +145,7 @@ export class Resolver {
 
   resolveBuiltin(
     specifier: string
-  ): string | { target: PackageTarget; subpath: '.' | `./${string}`; exact?: boolean } | undefined {
+  ): string | { target: PackageTarget; subpath: '.' | `./${string}` } | undefined {
     return this.pm.resolveBuiltin(specifier, this.env);
   }
 

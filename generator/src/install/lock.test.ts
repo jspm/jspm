@@ -152,8 +152,8 @@ const r = g.traceMap.resolver;
 }
 
 {
-  /* a flattened scope resolves a subpath by its exact pin, then by the longest
-     of its prefix pins */
+  /* the longest match of a flattened scope resolves a subpath by its exact
+     pin, then by the longest of its prefix pins */
   const g = new Generator({
     mapUrl: rootUrl.href,
     inputMap: {
@@ -180,13 +180,27 @@ const r = g.traceMap.resolver;
       installs,
       'date-fns',
       'https://ga.jspm.io/npm:react-date-range@1.4.0/',
-      subpath
+      subpath,
+      false,
+      null,
+      true
     );
     deepStrictEqual(flattened, {
       resolution: { installUrl: `https://ga.jspm.io/npm:date-fns@${version}/` },
       split: true
     });
   }
+
+  // without the longest match, the first matching pin in pin order is taken
+  deepStrictEqual(
+    await getFlattenedResolution(
+      installs,
+      'date-fns',
+      'https://ga.jspm.io/npm:react-date-range@1.4.0/',
+      './differenceInDays'
+    ),
+    { resolution: { installUrl: 'https://ga.jspm.io/npm:date-fns@2.28.0/' }, split: true }
+  );
 
   // pins of one version are not split, whatever the other packages of the scope
   const single = new Generator({

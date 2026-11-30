@@ -46,7 +46,12 @@ export interface Provider {
     this: ProviderContext,
     specifier: string,
     env: string[]
-  ): string | { target: PackageTarget; subpath: '.' | `./${string}` } | null | undefined;
+  ):
+    | string
+    // exact: the subpath is taken as is, without the subpath of the specifier
+    | { target: PackageTarget; subpath: '.' | `./${string}`; exact?: boolean }
+    | null
+    | undefined;
 
   getPackageConfig?(this: ProviderContext, pkgUrl: string): Promise<PackageConfig | null>;
 
@@ -286,7 +291,7 @@ export class ProviderManager {
   resolveBuiltin(
     specifier: string,
     env: string[]
-  ): string | { target: PackageTarget; subpath: '.' | `./${string}` } | undefined {
+  ): string | { target: PackageTarget; subpath: '.' | `./${string}`; exact?: boolean } | undefined {
     for (const [name, provider] of Object.entries(this.providers).reverse()) {
       if (!provider.resolveBuiltin) continue;
       const context = this.#getProviderContext(name);

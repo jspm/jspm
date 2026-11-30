@@ -100,3 +100,20 @@ import assert from 'assert';
     }/nodelibs/browser/process-production.js`
   );
 }
+
+{
+  // A node: builtin without a polyfill resolves to the empty module, as do its subpaths
+  const generator = new Generator({
+    env: ['production', 'browser']
+  });
+
+  await generator.link(['node:test', 'node:test/reporters']);
+
+  const json = generator.getMap();
+  const empty = `https://ga.jspm.io/npm:@jspm/core@${
+    (await lookup('@jspm/core')).resolved.version
+  }/nodelibs/@empty.js`;
+
+  assert.strictEqual(json.imports['node:test'], empty);
+  assert.strictEqual(json.imports['node:test/reporters'], empty);
+}

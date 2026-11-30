@@ -110,6 +110,12 @@ export default class TraceMap {
   installer: Installer | undefined;
   opts: TraceMapOptions;
   inputMap: ImportMap; // custom imports
+  // The scopes of the input maps as given, including their pins of packages,
+  // which are held as locks and not as mappings of the input map
+  private inputScopes: Record<string, Record<string, string>> = Object.create(null);
+  // The custom mappings of the flattened scopes of the input maps, like
+  // "https://ga.jspm.io/", which also apply to the packages they enclose
+  private flattenedMappings: Record<string, Record<string, string>> = Object.create(null);
   mapUrl: URL;
   baseUrl: URL;
   rootUrl: URL | null;
@@ -181,7 +187,7 @@ export default class TraceMap {
           if (!this.roots.imports.includes(key)) this.roots.imports.push(key);
         }
       }
-      const { maps, locks, constraints } = await extractLockConstraintsAndMap(
+      const { maps, scopes, locks, constraints } = await extractLockConstraintsAndMap(
         this.log,
         inMap,
         preloads ?? [],
@@ -193,6 +199,15 @@ export default class TraceMap {
         this.opts.linkedScopes
       );
       this.inputMap.extend(maps);
+      for (const [scopeUrl, { mappings, flattened }] of Object.entries(scopes)) {
+        Object.assign((this.inputScopes[scopeUrl] ||= Object.create(null)), mappings);
+        if (!flattened) continue;
+        for (const key of Object.keys(mappings)) {
+          const target = maps.scopes![scopeUrl]?.[key];
+          if (target) (this.flattenedMappings[scopeUrl] ||= Object.create(null))[key] = target;
+          else delete this.flattenedMappings[scopeUrl]?.[key];
+        }
+      }
       mergeLocks(this.installer!.installs, locks);
       mergeConstraints(this.installer!.constraints, constraints);
     }));
@@ -844,6 +859,21 @@ export default class TraceMap {
     return await this.installer!.installTarget(name, target, opts, null, this.mapUrl.href);
   }
 
+  private async resolveMapping(
+    specifier: string,
+    mappings: Record<string, string>
+  ): Promise<string | undefined> {
+    const match = getMapMatch(specifier, mappings);
+    if (!match) return;
+    return this.resolver.realPath(
+      resolveUrl(
+        mappings[match] + specifier.slice(match.length),
+        this.inputMap.mapUrl,
+        this.inputMap.rootUrl!
+      )
+    );
+  }
+
   async resolve(
     specifier: string,
     parentUrl: string,
@@ -954,15 +984,8 @@ export default class TraceMap {
     const pkgSubscopes = scopeMatches.filter(([, url]) => url.startsWith(parentPkgUrl));
     if (pkgSubscopes.length) {
       for (const [scope] of pkgSubscopes) {
-        const mapMatch = getMapMatch(specifier, this.inputMap.scopes[scope]);
-        if (mapMatch) {
-          const resolved = await this.resolver.realPath(
-            resolveUrl(
-              this.inputMap.scopes[scope][mapMatch] + specifier.slice(mapMatch.length),
-              this.inputMap.mapUrl,
-              this.inputMap.rootUrl!
-            )
-          );
+        const resolved = await this.resolveMapping(specifier, this.inputMap.scopes[scope]);
+        if (resolved) {
           this.log?.(
             'tracemap/resolve',
             `${specifier} ${parentUrl} -> ${resolved} (subscope resolution)`
@@ -976,17 +999,10 @@ export default class TraceMap {
     // TODO: isn't this subsumed by previous check?
     const userScopeMatch = scopeMatches.find(([, url]) => url === parentPkgUrl);
     if (userScopeMatch) {
-      const imports = this.inputMap.scopes[userScopeMatch[0]];
-      const userImportsMatch = getMapMatch(specifier, imports);
-      const userImportsResolved = userImportsMatch
-        ? await this.resolver.realPath(
-            resolveUrl(
-              imports[userImportsMatch] + specifier.slice(userImportsMatch.length),
-              this.inputMap.mapUrl,
-              this.inputMap.rootUrl!
-            )
-          )
-        : null;
+      const userImportsResolved = await this.resolveMapping(
+        specifier,
+        this.inputMap.scopes[userScopeMatch[0]]
+      );
       if (userImportsResolved) {
         this.log?.(
           'tracemap/resolve',
@@ -1007,15 +1023,8 @@ export default class TraceMap {
           this.inputMap.mapUrl
         );
         for (const [scope] of masterScopeMatches) {
-          const mapMatch = getMapMatch(specifier, this.inputMap.scopes[scope]);
-          if (mapMatch) {
-            const resolved = await this.resolver.realPath(
-              resolveUrl(
-                this.inputMap.scopes[scope][mapMatch] + specifier.slice(mapMatch.length),
-                this.inputMap.mapUrl,
-                this.inputMap.rootUrl!
-              )
-            );
+          const resolved = await this.resolveMapping(specifier, this.inputMap.scopes[scope]);
+          if (resolved) {
             this.log?.(
               'tracemap/resolve',
               `${specifier} ${parentUrl} -> ${resolved} (linked scope resolution)`
@@ -1026,17 +1035,32 @@ export default class TraceMap {
       }
     }
 
+    // Flattened scope override: a custom mapping of an input map scope like
+    // "https://ga.jspm.io/" applies to the packages it encloses, unless a more
+    // specific scope of the input maps mapped the specifier. Package "imports"
+    // always resolve from their own package.
+    if (specifier[0] !== '#') {
+      const mapUrl = this.inputMap.mapUrl;
+      for (const [scope, url] of getScopeMatches(parentUrl, this.flattenedMappings, mapUrl)) {
+        if (url.startsWith(parentPkgUrl)) continue;
+        if (getMapMatch(specifier, this.flattenedMappings[scope]) === undefined) continue;
+        const shadowed = getScopeMatches(parentUrl, this.inputScopes, mapUrl).some(
+          ([inputScope, inputUrl]) =>
+            inputUrl.length > url.length &&
+            getMapMatch(specifier, this.inputScopes[inputScope]) !== undefined
+        );
+        if (shadowed) break;
+        const resolved = (await this.resolveMapping(specifier, this.flattenedMappings[scope]))!;
+        this.log?.(
+          'tracemap/resolve',
+          `${specifier} ${parentUrl} -> ${resolved} (flattened scope resolution)`
+        );
+        return resolved;
+      }
+    }
+
     // User import overrides
-    const userImportsMatch = getMapMatch(specifier, this.inputMap.imports);
-    const userImportsResolved = userImportsMatch
-      ? await this.resolver.realPath(
-          resolveUrl(
-            this.inputMap.imports[userImportsMatch] + specifier.slice(userImportsMatch.length),
-            this.inputMap.mapUrl,
-            this.inputMap.rootUrl!
-          )
-        )
-      : null;
+    const userImportsResolved = await this.resolveMapping(specifier, this.inputMap.imports);
     if (userImportsResolved) {
       this.log?.(
         'tracemap/resolve',

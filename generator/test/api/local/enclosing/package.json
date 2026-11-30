@@ -1,0 +1,13 @@
+{
+  "name": "app",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": "./main.js",
+  "imports": {
+    "#utils": "./utils.js"
+  },
+  "dependencies": {
+    "dep": "*",
+    "shared": "*"
+  }
+}

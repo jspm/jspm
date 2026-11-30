@@ -368,6 +368,9 @@ export async function extractLockConstraintsAndMap(
   locks: LockResolutions;
   constraints: VersionConstraints;
   maps: IImportMap;
+  // The scopes of the map as given, where maps only has their custom mappings,
+  // and whether their pins are flattened locks
+  scopes: Record<string, { mappings: Record<string, string>; flattened: boolean }>;
 }> {
   const locks: LockResolutions = {
     primary: Object.create(null),
@@ -378,6 +381,8 @@ export async function extractLockConstraintsAndMap(
     imports: Object.create(null),
     scopes: Object.create(null)
   };
+  const scopes: Record<string, { mappings: Record<string, string>; flattened: boolean }> =
+    Object.create(null);
 
   // Primary version constraints taken from the map configuration base (if found)
   const primaryBase = await resolver.getPackageBase(mapUrl.href);
@@ -451,12 +456,22 @@ export async function extractLockConstraintsAndMap(
   for (const scopeUrl of Object.keys(map.scopes || {})) {
     const resolvedScopeUrl = resolveUrl(scopeUrl, mapUrl, rootUrl) ?? scopeUrl;
     const scope = map.scopes![scopeUrl];
+    const scopeInfo = (scopes[resolvedScopeUrl] ||= {
+      mappings: Object.create(null),
+      flattened: false
+    });
     for (const key of Object.keys(scope)) {
+      scopeInfo.mappings[isPlain(key) ? key : resolveUrl(key, mapUrl, rootUrl)] = resolveUrl(
+        scope[key],
+        mapUrl,
+        rootUrl
+      );
       promises.push(
         (async () => {
           const scopePkgUrl = await resolver.getPackageBase(resolvedScopeUrl);
           const versionScope = resolveScopeGroup(scopePkgUrl, linkedScopes);
           const flattened = new URL(scopePkgUrl).pathname === '/';
+          scopeInfo.flattened = flattened;
           pkgUrls.add(scopePkgUrl);
 
           // We are careful here NOT to read the package.json for scopes yet,
@@ -550,6 +565,7 @@ export async function extractLockConstraintsAndMap(
   }
   return {
     maps,
+    scopes,
     constraints,
     locks: await enforceProviderConstraints(locks, provider, resolver, primaryBase)
   };

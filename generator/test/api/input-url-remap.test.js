@@ -11,14 +11,19 @@ const files = {
 };
 
 // A URL mapping of the input map that the trace follows is part of the generated map
-for (const opts of [{ inputPins: false }, { inputPins: false, scopedLink: true }]) {
+for (const [opts, parentUrl] of [
+  [{ inputPins: false }],
+  [{ inputPins: false, scopedLink: true }],
+  // a parent that is not the map URL
+  [{ inputPins: false }, `${site}page.html`]
+]) {
   const generator = new Generator({
     env: ['production', 'browser'],
     inputMap: { imports: { [`${site}a.js`]: `${site}b.js` } },
     ...opts
   });
   generator.setVirtualSourceData(site, files);
-  const { staticDeps } = await generator.link(`${site}app.js`);
+  const { staticDeps } = await generator.link(`${site}app.js`, parentUrl);
   assert.deepStrictEqual(staticDeps.sort(), [`${site}app.js`, `${site}b.js`, `${site}dep.js`]);
   assert.deepStrictEqual(generator.getMap(), {
     imports: { [`${site}a.js`]: `${site}b.js` }

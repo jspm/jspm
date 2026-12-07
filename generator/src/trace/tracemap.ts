@@ -681,16 +681,7 @@ export default class TraceMap {
         if (integrity) map.setIntegrity(resolved, entry.integrity);
 
         // Build map entries
-        if ((!isPlain(specifier) || specifier === '..') && !isMappableScheme(specifier)) {
-          // A URL import that resolves to another URL is mapped by its URL. As
-          // a URL key ending in "/" is a prefix mapping, a CommonJS require of
-          // a folder is keyed without its trailing slash.
-          const url = new URL(specifier, parentUrl).href;
-          if (url !== resolved) {
-            const parentIsCjs = this.resolver.getAnalysis(parentUrl)?.format === 'commonjs';
-            map.set(parentIsCjs && url.endsWith('/') ? url.slice(0, -1) : url, resolved);
-          }
-        }
+        this.mapUrlImport(map, specifier, parentUrl, resolved);
         if (isToplevel) {
           if (isPlain(specifier) || isMappableScheme(specifier)) {
             const existing = map.imports[specifier];
@@ -757,6 +748,19 @@ export default class TraceMap {
     }
   }
 
+  // Without input pins the input map is not carried into the generated map, so
+  // a URL import that resolves to another URL is mapped by its URL. As a URL
+  // key ending in "/" is a prefix mapping, a CommonJS require of a folder is
+  // keyed without its trailing slash.
+  private mapUrlImport(map: ImportMap, specifier: string, parentUrl: string, resolved: string) {
+    if (this.inputPins || (isPlain(specifier) && specifier !== '..') || isMappableScheme(specifier))
+      return;
+    const url = new URL(specifier, parentUrl).href;
+    if (url === resolved) return;
+    const parentIsCjs = this.resolver.getAnalysis(parentUrl)?.format === 'commonjs';
+    map.set(parentIsCjs && url.endsWith('/') ? url.slice(0, -1) : url, resolved);
+  }
+
   private async _extractMapAsync(
     modules: string[],
     map: ImportMap,
@@ -789,6 +793,7 @@ export default class TraceMap {
           dynamics.push([dep, resolved, unknownImporter]);
         }
       }
+      this.mapUrlImport(map, specifier, parentUrl, resolved);
       if (toplevel) {
         if (isPlain(specifier) || isMappableScheme(specifier)) {
           const existing = map.imports[specifier];

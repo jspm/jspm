@@ -303,8 +303,12 @@ export default class TraceMap {
     seen.add(seenKey);
 
     if (this.unresolved.size) {
-      const decision = this.unresolved.get(this.urlImportKey(specifier, parentUrl) ?? seenKey);
-      if (decision) return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+      const key = this.urlImportKey(specifier, parentUrl);
+      const decision = this.unresolved.get(key ?? seenKey);
+      // a mapping of the URL for this importer comes before the decision of the URL
+      const mapped = key && this.urlMapped && this.inputMap.resolve(key, parentUrl) !== key;
+      if (decision && !mapped)
+        return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
     }
 
     this.log?.(

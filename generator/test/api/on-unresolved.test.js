@@ -293,3 +293,46 @@ for (const inputPins of [true, false]) {
   });
   await assert.rejects(generator.link(`${site}dep.js`), /onUnresolved error.*hook failure/);
 }
+
+// A mapping of the URL for an importer comes before the decision of that URL,
+// whichever of its importers is visited first
+for (const inputPins of [true, false]) {
+  for (const decision of [true, './empty.js']) {
+    for (const scopedFirst of [false, true]) {
+      const { generator } = createGenerator(() => decision, {
+        mapUrl: site,
+        inputPins,
+        flattenScopes: false,
+        inputMap: { scopes: { './sub/': { './gone.js': './real.js' } } }
+      });
+      generator.setVirtualSourceData(site, {
+        'package.json': '{}',
+        'app.js': `import './gone.js'; import './sub/in.js';`,
+        'sub/in.js': `import '../gone.js';`,
+        'real.js': 'export default 1;',
+        'empty.js': 'export default {};'
+      });
+      if (scopedFirst) await generator.link(`${site}sub/in.js`);
+      const { staticDeps } = await generator.link(`${site}app.js`);
+      const replaced = decision !== true;
+      assert.deepStrictEqual(
+        staticDeps.sort(),
+        [
+          `${site}app.js`,
+          ...(replaced ? [`${site}empty.js`] : []),
+          `${site}real.js`,
+          `${site}sub/in.js`
+        ],
+        `${inputPins} ${decision} ${scopedFirst}`
+      );
+      assert.deepStrictEqual(
+        generator.getMap(),
+        {
+          ...(replaced ? { imports: { './gone.js': './empty.js' } } : {}),
+          scopes: { './sub/': { './gone.js': './real.js' } }
+        },
+        `${inputPins} ${decision} ${scopedFirst}`
+      );
+    }
+  }
+}

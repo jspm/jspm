@@ -95,6 +95,11 @@ export class Resolver {
   pm: ProviderManager;
   // null implies "not found"
   traceEntries: Record<string, TraceEntry | null> = Object.create(null);
+  /**
+   * URLs whose request failed, so what is there is unknown rather than absent.
+   * A failure to resolve that depends on one is not a property of the module graph.
+   */
+  unreadable = new Set<string>();
   // any trace error is retained in this promise
   traceEntryPromises: Record<string, Promise<void>> = Object.create(null);
   env: string[];
@@ -218,6 +223,7 @@ export class Resolver {
         } catch (e) {
           // CSP errors can't be detected, but should be treated as missing
           // therefore we just ignore errors as none
+          this.unreadable.add(`${pkgUrl}package.json`);
           return (this.pcfgs[pkgUrl] = null);
         }
         switch (res.status) {
@@ -225,12 +231,13 @@ export class Resolver {
           case 204:
           case 304:
             break;
+          case 500:
+            this.unreadable.add(`${pkgUrl}package.json`);
           case 400:
           case 401:
           case 403:
           case 404:
           case 406:
-          case 500:
             return (this.pcfgs[pkgUrl] = null);
           default:
             throw new JspmError(
@@ -345,11 +352,27 @@ export class Resolver {
     return true;
   }
 
+  /**
+   * Whether a failure to resolve the URL may come from a request that failed,
+   * for it or for a package.json above it, rather than from what is there.
+   */
+  isUnreadable(url: string): boolean {
+    if (this.unreadable.size === 0) return false;
+    if (this.unreadable.has(url)) return true;
+    for (const unreadable of this.unreadable) {
+      if (unreadable.endsWith('/package.json') && url.startsWith(unreadable.slice(0, -12)))
+        return true;
+    }
+    return false;
+  }
+
   async exists(resolvedUrl: string) {
     try {
       await this.analyze(resolvedUrl);
-    } catch {
+    } catch (e) {
       // we ignore network errors when doing exists resolutions
+      if (!(e instanceof JspmError && e.code === 'MODULE_PARSE_ERROR'))
+        this.unreadable.add(resolvedUrl);
       return false;
     }
     // 404 still caches as null, although this is not currently used
@@ -749,33 +772,33 @@ async function legacyMainResolve(
   originalSpecifier?: string,
   parentUrl?: URL | string
 ) {
-  let guess: string;
+  let guesses: string[];
   if (main?.endsWith('index.js')) {
-    if (await this.exists((guess = new URL(`./${main}`, pkgUrl).href))) return guess;
+    guesses = [main];
   } else if (main) {
-    if (await this.exists((guess = new URL(`./${main}/index.js`, pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL(`./${main}/index.json`, pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL(`./${main}/index.node`, pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL(`./${main}`, pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL(`./${main}.js`, pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL(`./${main}.json`, pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL(`./${main}.node`, pkgUrl).href))) return guess;
+    guesses = [
+      `${main}/index.js`,
+      `${main}/index.json`,
+      `${main}/index.node`,
+      main,
+      `${main}.js`,
+      `${main}.json`,
+      `${main}.node`
+    ];
   } else {
-    if (
-      pkgUrl.protocol !== 'file:' &&
-      (await this.exists((guess = new URL('./mod.ts', pkgUrl).href)))
-    )
-      return guess;
-    if (await this.exists((guess = new URL('./index.js', pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL('./index.json', pkgUrl).href))) return guess;
-    if (await this.exists((guess = new URL('./index.node', pkgUrl).href))) return guess;
+    guesses = ['index.js', 'index.json', 'index.node'];
+    if (pkgUrl.protocol !== 'file:') guesses.unshift('mod.ts');
   }
-  // Not found.
+  const urls = guesses.map(guess => new URL(`./${guess}`, pkgUrl).href);
+  for (const url of urls) {
+    if (await this.exists(url)) return url;
+  }
+  // Not found, unless a request for one of them or for the package.json failed
   throw new JspmError(
     `Unable to resolve ${main ? main + ' in ' : ''}${pkgUrl} resolving ${
       originalSpecifier ?? ''
     }${importedFrom(parentUrl)}.`,
-    'MODULE_NOT_FOUND'
+    urls.some(url => this.isUnreadable(url)) ? undefined : 'MODULE_NOT_FOUND'
   );
 }
 

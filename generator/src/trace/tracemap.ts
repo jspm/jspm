@@ -369,6 +369,8 @@ export default class TraceMap {
     resolved?: string
   ): Promise<string | null | undefined> {
     if (!(error instanceof JspmError) || !unresolvedCodes.has(error.code!)) throw error;
+    // a module below a package.json that could not be read is not known to be missing
+    if (resolved !== undefined && this.resolver.isUnreadable(resolved)) throw error;
     if (opts.unknownImporter && error.code === 'MODULE_NOT_FOUND') {
       this.log?.(
         'tracemap/warn',

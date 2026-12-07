@@ -187,6 +187,20 @@ A scope resolves a single version of a package. When an input map pins a package
 
 Installing or updating `motion` brings `motion/react` to its version when that version has the export, and uninstalling `motion/react` removes it. Like any top-level mapping, it applies to every importer without a scope mapping of its own whatever version range that importer depends on, and it is not moved when switching provider.
 
+A custom mapping resolves an import as a browser resolves the map, by the most specific scope with an entry for it. A mapping in a scope like `https://ga.jspm.io/` applies to the packages under it, and the entry of a scope is ahead of a top-level mapping. Installing a mapped specifier resolves it again in place of its mapping, where a freeze install keeps the mapping, and uninstalling it removes the mapping.
+
+A custom mapping stays in the scope it was given in, where scope flattening would give it to every package under the wider scope. Like any other entry it is pruned from the output map when nothing imports through it, such as the mapping of a package scope once an update has moved on from that version of the package. A top-level mapping stays while it is a top-level import of the map.
+
+The name of a Node.js builtin like `buffer` resolves to its `@jspm/core` polyfill outside of the Node.js and Deno environments. An input map pin of the name to another package is kept as a custom mapping, so the pin stays through a link or a freeze install, and an install of the name resolves the polyfill again:
+
+```json
+{
+  "imports": {
+    "buffer": "https://ga.jspm.io/npm:buffer@6.0.3/index.js"
+  }
+}
+```
+
 ### Providers
 
 ```js

@@ -1064,6 +1064,7 @@ export class Generator {
         this.integrity
       );
       this.map = map;
+      this.traceMap.commit(map, this.flattenScopes);
       if (!error) return { staticDeps, dynamicDeps };
     }
     return undefined as any;
@@ -1441,6 +1442,9 @@ export class Generator {
       )
     ).flatMap((i: any) => i);
 
+    // An install resolves its specifiers again, over their custom mappings
+    if (mode !== 'freeze') for (const impt of imports) this.traceMap.dropMapping(impt);
+
     return this._trace(imports, mode, unknownImports);
   }
 
@@ -1482,6 +1486,7 @@ export class Generator {
       this.integrity
     );
     this.map = map;
+    this.traceMap.commit(map, this.flattenScopes);
     return { staticDeps, dynamicDeps };
   }
 
@@ -1518,6 +1523,7 @@ export class Generator {
       this.integrity
     );
     this.map = map;
+    this.traceMap.commit(map, this.flattenScopes);
     return { staticDeps, dynamicDeps };
   }
 
@@ -1572,7 +1578,7 @@ export class Generator {
         }
       }
       if (!removed) throw new JspmError(`No "imports" entry for "${name}" to uninstall.`);
-      this.traceMap.dropRetainedPins(name);
+      this.traceMap.dropMappings(name);
 
       // Drop the primary lock once no root of the package remains
       const { pkgName } = parsePkg(name)!;
@@ -1588,6 +1594,7 @@ export class Generator {
       this.integrity
     );
     this.map = map;
+    this.traceMap.commit(map, this.flattenScopes);
     return { staticDeps, dynamicDeps };
   }
 
@@ -1778,7 +1785,7 @@ export class Generator {
           ? new ImportMap({ map: importMap })
           : undefined;
     if (map) {
-      if (this.flattenScopes) map.flatten();
+      if (this.flattenScopes) this.traceMap.flatten(map);
       map.sort();
       this.simplify(map);
     }
@@ -1956,7 +1963,7 @@ export class Generator {
     await this.traceMap.processInputMap;
     const { map, staticDeps, dynamicDeps } = await this.traceMap.extractMap(pins, integrity);
     map.rebase(mapUrl, rootUrl);
-    if (this.flattenScopes) map.flatten();
+    if (this.flattenScopes) this.traceMap.flatten(map);
     map.sort();
     this.simplify(map);
     return { map: map.toJSON(), staticDeps, dynamicDeps };
@@ -2197,7 +2204,7 @@ export class Generator {
     else ({ mapUrl, rootUrl, collapseLinkedScopes = false } = mapUrlOrOptions);
     const map = collapseLinkedScopes ? this.collapseLinkedScopes() : this.map.clone();
     if (mapUrl) map.rebase(mapUrl, rootUrl);
-    if (this.flattenScopes) map.flatten();
+    if (this.flattenScopes) this.traceMap.flatten(map);
     map.sort();
     this.simplify(map);
     return map.toJSON();

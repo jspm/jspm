@@ -128,6 +128,14 @@ export default class TraceMap {
   installer: Installer | undefined;
   opts: TraceMapOptions;
   inputMap: ImportMap; // custom imports
+  // The scopes of the input map entries that are not custom mappings, by key,
+  // with "" for the top level
+  private inputLocks = new Map<string, string[]>();
+  // The map of the last operation, to take those entries from in place of the
+  // input maps
+  private committed: [map: ImportMap, flattenScopes: boolean] | null = null;
+  // The custom mappings that imports resolved through, as scope and key
+  private usedMappings = new Set<string>();
   mapUrl: URL;
   baseUrl: URL;
   rootUrl: URL | null;
@@ -215,7 +223,7 @@ export default class TraceMap {
           if (!this.roots.imports.includes(key)) this.roots.imports.push(key);
         }
       }
-      const { maps, locks, constraints } = await extractLockConstraintsAndMap(
+      const { maps, locked, locks, constraints } = await extractLockConstraintsAndMap(
         this.log,
         inMap,
         preloads ?? [],
@@ -228,6 +236,8 @@ export default class TraceMap {
       );
       this.inputMap.extend(maps);
       this.urlMapped ||= hasUrlKey(this.inputMap);
+      this.refreshInputLocks();
+      for (const [key, scopeUrl] of locked) this.addInputLock(key, scopeUrl);
       mergeLocks(this.installer!.installs, locks);
       mergeConstraints(this.installer!.constraints, constraints);
     }));
@@ -538,33 +548,182 @@ export default class TraceMap {
     });
   }
 
-  private dropRetainedPin(key: string) {
+  /**
+   * Drops the custom mapping of a specifier, for it to resolve again.
+   */
+  dropMapping(key: string) {
     delete this.inputMap.imports[key];
     this.prefixRoots.delete(key);
   }
 
   /**
+   * Drops the custom mapping of an uninstalled specifier, or those under an
+   * uninstalled prefix.
+   */
+  dropMappings(name: string) {
+    for (const key of Object.keys(this.inputMap.imports)) {
+      if (key === name || (name.endsWith('/') && key.startsWith(name))) this.dropMapping(key);
+    }
+  }
+
+  /**
    * An operation that reinstalls a package takes its retained pins with it:
    * each is dropped where the resulting lock has its export, to resolve with
-   * the package again, and is otherwise left in place.
+   * the package again, and is otherwise left in place. The pin of a builtin
+   * name resolves ahead of the package, so stays.
    */
   async reconcileRetainedPins(pkgName: string) {
     const pkgUrl = this.installer!.installs.primary[pkgName]?.installUrl;
     await Promise.all(
       this.retainedPins(pkgName).map(async key => {
-        if (await this.hasExport(pkgUrl, parsePkg(key)!.subpath, key)) this.dropRetainedPin(key);
+        if (typeof this.resolver.resolveBuiltin(key) === 'object') return;
+        if (await this.hasExport(pkgUrl, parsePkg(key)!.subpath, key)) this.dropMapping(key);
       })
     );
   }
 
-  /**
-   * Drops the retained pin of an uninstalled specifier, or those under an
-   * uninstalled prefix.
-   */
-  dropRetainedPins(name: string) {
-    for (const key of this.retainedPins(parsePkg(name)!.pkgName)) {
-      if (key === name || (name.endsWith('/') && key.startsWith(name))) this.dropRetainedPin(key);
+  private addInputLock(key: string, scopeUrl: string) {
+    const scopes = this.inputLocks.get(key);
+    if (scopes) scopes.push(scopeUrl);
+    else this.inputLocks.set(key, [scopeUrl]);
+  }
+
+  // The map of the last operation resolves the next, as feeding it back in
+  // does, so its entries that are not custom mappings replace those taken
+  // from the input maps
+  private refreshInputLocks() {
+    if (!this.committed) return;
+    const [committed, flattenScopes] = this.committed;
+    this.committed = null;
+    const map = committed.clone();
+    if (flattenScopes) this.flatten(map);
+    this.inputLocks.clear();
+    for (const key of Object.keys(map.imports))
+      if (!(key in this.inputMap.imports)) this.addInputLock(key, '');
+    for (const scope of Object.keys(map.scopes)) {
+      const scopeUrl = resolveUrl(scope, map.mapUrl, map.rootUrl!);
+      const mappings = this.inputMap.scopes[scope];
+      for (const key of Object.keys(map.scopes[scope]))
+        if (!(mappings && key in mappings)) this.addInputLock(key, scopeUrl);
     }
+  }
+
+  /**
+   * Takes the map of an operation as the state that the next resolves over,
+   * with the custom mappings that were pruned from it.
+   */
+  commit(map: ImportMap, flattenScopes: boolean) {
+    if (this.inputPins) {
+      for (const key of Object.keys(this.inputMap.imports))
+        if (!isUrlKey(key) && !(key in map.imports)) this.dropMapping(key);
+      for (const scope of Object.keys(this.inputMap.scopes)) {
+        const mappings = this.inputMap.scopes[scope];
+        for (const key of Object.keys(mappings))
+          if (!isUrlKey(key) && !(map.scopes[scope] && key in map.scopes[scope]))
+            delete mappings[key];
+      }
+    }
+    this.committed = [map, flattenScopes];
+  }
+
+  /**
+   * Flattens the scopes of a map into their shared base scopes, apart from
+   * the custom mappings of the input map, which stay in the scope they were
+   * given in: a wider scope would give the mapping to every package under it.
+   */
+  flatten(map: ImportMap) {
+    const scopes = new Map<string, Record<string, string>>();
+    for (const scope of Object.keys(this.inputMap.scopes))
+      scopes.set(
+        resolveUrl(scope, this.inputMap.mapUrl, this.inputMap.rootUrl!),
+        this.inputMap.scopes[scope]
+      );
+    const held: [scope: string, key: string, target: string][] = [];
+    for (const scope of Object.keys(map.scopes)) {
+      const mappings = scopes.get(resolveUrl(scope, map.mapUrl, map.rootUrl!));
+      if (!mappings) continue;
+      for (const key of Object.keys(map.scopes[scope])) {
+        if (!(key in mappings)) continue;
+        held.push([scope, key, map.scopes[scope][key]]);
+        delete map.scopes[scope][key];
+      }
+    }
+    map.flatten();
+    for (const [scope, key, target] of held) map.set(key, target, scope);
+    return map;
+  }
+
+  // A carried custom mapping is for the graph that is traced, so one that no
+  // import resolved through is pruned. A root stays, as a trace can be told
+  // to ignore it.
+  private pruneMappings(map: ImportMap, roots: Roots) {
+    const isRoot = (key: string) =>
+      roots.imports.some(
+        root =>
+          root === key ||
+          (root.endsWith('/') && key.startsWith(root)) ||
+          (key.endsWith('/') && root.startsWith(key))
+      );
+    for (const key of Object.keys(this.inputMap.imports))
+      if (!isUrlKey(key) && !this.usedMappings.has(`\n${key}`) && !isRoot(key))
+        delete map.imports[key];
+    for (const scope of Object.keys(this.inputMap.scopes)) {
+      if (!map.scopes[scope]) continue;
+      for (const key of Object.keys(this.inputMap.scopes[scope]))
+        if (!isUrlKey(key) && !this.usedMappings.has(`${scope}\n${key}`))
+          delete map.scopes[scope][key];
+      if (!Object.keys(map.scopes[scope]).length) delete map.scopes[scope];
+    }
+  }
+
+  // The custom mapping that the input map resolves an import to, when its
+  // most specific entry for the import is one. scopeMatches are the scopes of
+  // the custom mappings for the importer, most specific first.
+  private inputMapping(
+    specifier: string,
+    parentUrl: string,
+    scopeMatches: [string, string][]
+  ): string | null {
+    let mappings = this.inputMap.imports;
+    let scopeKey = '';
+    let scopeUrl = '';
+    let match: string | undefined;
+    for (const [scope, url] of scopeMatches) {
+      if ((match = getMapMatch(specifier, this.inputMap.scopes[scope]))) {
+        mappings = this.inputMap.scopes[scope];
+        scopeKey = scope;
+        scopeUrl = url;
+        break;
+      }
+    }
+    match ??= getMapMatch(specifier, mappings);
+    if (!match) return null;
+
+    // An entry that is not a custom mapping is ahead of the mapping when it is
+    // in a more specific scope, or is a longer match of the same scope
+    this.refreshInputLocks();
+    for (let end = specifier.length; end > 0; ) {
+      const key = specifier.slice(0, end);
+      for (const lockScope of this.inputLocks.get(key) ?? []) {
+        if (
+          lockScope === scopeUrl
+            ? key.length > match.length
+            : lockScope.length > scopeUrl.length &&
+              (lockScope === parentUrl ||
+                (lockScope.endsWith('/') && parentUrl.startsWith(lockScope)))
+        )
+          return null;
+      }
+      const next = specifier.lastIndexOf('/', end - 2) + 1;
+      if (next >= end) break;
+      end = next;
+    }
+    this.usedMappings.add(`${scopeKey}\n${match}`);
+    return resolveUrl(
+      mappings[match] + specifier.slice(match.length),
+      this.inputMap.mapUrl,
+      this.inputMap.rootUrl!
+    );
   }
 
   // Whether the package has a module for the export subpath, or any export
@@ -602,6 +761,7 @@ export default class TraceMap {
 
     // Input pins carry the input map's custom mappings into the output
     if (this.inputPins) map.extend(this.inputPinMap());
+    this.usedMappings.clear();
 
     // Clear visited URLs for cache pruning - will be populated during this extraction
     this.resolver.visitedUrls.clear();
@@ -628,6 +788,7 @@ export default class TraceMap {
       );
     }
 
+    if (this.inputPins) this.pruneMappings(map, roots);
     this.applyLinkedScopes(map);
     return { map, staticDeps: [...staticList], dynamicDeps: [...dynamicList] };
   }
@@ -948,6 +1109,7 @@ export default class TraceMap {
     specifier: string,
     parentUrl: string
   ): Promise<string> {
+    this.usedMappings.add(`${scope}\n${key}`);
     const resolved = await this.resolver.realPath(
       resolveUrl(
         this.inputMap.scopes[scope][key] + specifier.slice(key.length),
@@ -1039,6 +1201,7 @@ export default class TraceMap {
           // Store the custom mapping in the input map
           this.inputMap.set(specifier, resolvedUrl, toplevel ? undefined : parentPkgUrl);
           this.urlMapped ||= isUrlKey(specifier);
+          this.usedMappings.add(`${toplevel ? '' : parentPkgUrl}\n${specifier}`);
 
           this.log?.(
             'tracemap/resolve',
@@ -1136,23 +1299,17 @@ export default class TraceMap {
       scopeMapping = this.scopeMapping(specifier, parentUrl, parentPkgUrl);
     if (scopeMapping) return this.resolveScopeMapping(scopeMapping, specifier, parentUrl);
 
-    // User import overrides
-    const userImportsMatch = getMapMatch(specifier, this.inputMap.imports);
-    const userImportsResolved = userImportsMatch
-      ? await this.resolver.realPath(
-          resolveUrl(
-            this.inputMap.imports[userImportsMatch] + specifier.slice(userImportsMatch.length),
-            this.inputMap.mapUrl,
-            this.inputMap.rootUrl!
-          )
-        )
-      : null;
-    if (userImportsResolved) {
+    // The input map resolves an import by its most specific entry for it: a
+    // custom mapping is the resolution, where any other entry is left to its
+    // lock, over the mappings of the less specific scopes.
+    const mapped = this.inputMapping(specifier, parentUrl, this.scopeMatches(parentUrl));
+    if (mapped) {
+      const resolved = await this.resolver.realPath(mapped);
       this.log?.(
         'tracemap/resolve',
-        `${specifier} ${parentUrl} -> ${userImportsResolved} (imports resolution)`
+        `${specifier} ${parentUrl} -> ${resolved} (input map resolution)`
       );
-      return userImportsResolved;
+      return resolved;
     }
 
     const parsed = parsePkg(specifier);

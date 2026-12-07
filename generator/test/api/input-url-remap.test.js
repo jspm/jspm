@@ -29,3 +29,31 @@ for (const [opts, parentUrl] of [
     imports: { [`${site}a.js`]: `${site}b.js` }
   });
 }
+
+// The second importer of a mapped URL follows the mapping with input pins as well
+{
+  const generator = new Generator({
+    env: ['production', 'browser'],
+    inputMap: { imports: { [`${site}a.js`]: `${site}b.js` } }
+  });
+  generator.setVirtualSourceData(site, files);
+  const { staticDeps } = await generator.link(`${site}app.js`);
+  assert.deepStrictEqual(staticDeps.sort(), [`${site}app.js`, `${site}b.js`, `${site}dep.js`]);
+  assert.deepStrictEqual(generator.getMap(), {
+    imports: { [`${site}a.js`]: `${site}b.js` }
+  });
+}
+
+// A URL that the resolver completes is mapped in the same way, for each of its importers
+for (const inputPins of [true, false]) {
+  const generator = new Generator({ env: ['production', 'browser'], inputPins });
+  generator.setVirtualSourceData(site, {
+    'package.json': '{}',
+    'app.js': `import './x'; import './dep.js';`,
+    'dep.js': `import './x';`,
+    'x.js': 'export default "x";'
+  });
+  const { staticDeps } = await generator.link(`${site}app.js`);
+  assert.deepStrictEqual(staticDeps.sort(), [`${site}app.js`, `${site}dep.js`, `${site}x.js`]);
+  assert.deepStrictEqual(generator.getMap(), { imports: { [`${site}x`]: `${site}x.js` } });
+}

@@ -91,10 +91,15 @@ interface VisitOpts {
   ) => Promise<boolean | void>;
 }
 
-function isEmptyMap(map: ImportMap): boolean {
-  for (const _ in map.imports) return false;
-  for (const _ in map.scopes) return false;
-  return true;
+function isUrlKey(key: string): boolean {
+  return (!isPlain(key) || key === '..') && !isMappableScheme(key);
+}
+
+function hasUrlKey(map: ImportMap): boolean {
+  for (const key in map.imports) if (isUrlKey(key)) return true;
+  for (const scope in map.scopes)
+    for (const key in map.scopes[scope]) if (isUrlKey(key)) return true;
+  return false;
 }
 
 function combineSubpaths(traceSubpath: '.' | `./${string}`): `./${string}` | '.' {
@@ -124,6 +129,8 @@ export default class TraceMap {
   roots: Roots = { imports: [], scopes: {} };
   /** Pins enumerated by subpaths: true, which have no known importer */
   unknownPins = new Set<string>();
+  /** Whether the input map may map a URL, so that URL imports must consult it */
+  private urlMapped = false;
   log: Log | undefined;
   resolver: Resolver;
   customResolver?: (
@@ -199,6 +206,7 @@ export default class TraceMap {
         this.opts.linkedScopes
       );
       this.inputMap.extend(maps);
+      this.urlMapped ||= hasUrlKey(this.inputMap);
       mergeLocks(this.installer!.installs, locks);
       mergeConstraints(this.installer!.constraints, constraints);
     }));
@@ -258,10 +266,11 @@ export default class TraceMap {
     ) {
       try {
         const url = new URL(specifier, parentUrl);
-        // a URL mapping of the input map is left to the full resolution
+        // A URL that is not found, or that has a mapping, is left to the full
+        // resolution, which completes and maps it
         if (
-          this.resolver.getAnalysis(url.href) !== undefined &&
-          (isEmptyMap(this.inputMap) || this.inputMap.resolve(url.href, parentUrl) === url.href)
+          this.resolver.getAnalysis(url.href) &&
+          (!this.urlMapped || this.inputMap.resolve(url.href, parentUrl) === url.href)
         ) {
           resolved = url.href;
         }
@@ -748,17 +757,22 @@ export default class TraceMap {
     }
   }
 
-  // Without input pins the input map is not carried into the generated map, so
-  // a URL import that resolves to another URL is mapped by its URL. As a URL
-  // key ending in "/" is a prefix mapping, a CommonJS require of a folder is
-  // keyed without its trailing slash.
-  private mapUrlImport(map: ImportMap, specifier: string, parentUrl: string, resolved: string) {
-    if (this.inputPins || (isPlain(specifier) && specifier !== '..') || isMappableScheme(specifier))
-      return;
+  // The import map key of a URL import is its URL. As a URL key ending in "/"
+  // is a prefix mapping, a CommonJS require of a folder is keyed without its
+  // trailing slash.
+  private urlImportKey(specifier: string, parentUrl: string): string | undefined {
+    if (!isUrlKey(specifier)) return;
     const url = new URL(specifier, parentUrl).href;
-    if (url === resolved) return;
     const parentIsCjs = this.resolver.getAnalysis(parentUrl)?.format === 'commonjs';
-    map.set(parentIsCjs && url.endsWith('/') ? url.slice(0, -1) : url, resolved);
+    return parentIsCjs && url.endsWith('/') ? url.slice(0, -1) : url;
+  }
+
+  // Without input pins the input map is not carried into the generated map, so
+  // a URL import that resolves to another URL is mapped by its URL
+  private mapUrlImport(map: ImportMap, specifier: string, parentUrl: string, resolved: string) {
+    if (this.inputPins) return;
+    const key = this.urlImportKey(specifier, parentUrl);
+    if (key && new URL(specifier, parentUrl).href !== resolved) map.set(key, resolved);
   }
 
   private async _extractMapAsync(
@@ -898,6 +912,7 @@ export default class TraceMap {
 
           // Store the custom mapping in the input map
           this.inputMap.set(specifier, resolvedUrl, toplevel ? undefined : parentPkgUrl);
+          this.urlMapped ||= isUrlKey(specifier);
 
           this.log?.(
             'tracemap/resolve',
@@ -964,7 +979,9 @@ export default class TraceMap {
           throw new JspmError(
             `Unable to map ${resolvedHref} to ${finalized} as an import map key ending in "/" must map to a URL ending in "/"${importedFrom(parentUrl)}.`
           );
-        this.inputMap.set(key, finalized);
+        // setting it again would only drop the resolution caches of the map
+        if (this.inputMap.imports[key] !== finalized) this.inputMap.set(key, finalized);
+        this.urlMapped = true;
         resolvedUrl = new URL(finalized);
       }
       this.log?.(

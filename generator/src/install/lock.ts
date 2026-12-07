@@ -1,4 +1,4 @@
-import { IImportMap } from '@jspm/import-map';
+import { IImportMap, getMapMatch } from '@jspm/import-map';
 import { throwInternalError } from '../common/err.js';
 import { isPlain, resolveUrl } from '../common/url.js';
 import { Resolver } from '../trace/resolver.js';
@@ -386,6 +386,26 @@ function isBuiltinPin(key: string, pkg: ExactPackage, resolver: Resolver): boole
   );
 }
 
+/**
+ * Whether an entry is a package "imports" resolution of the package itself,
+ * which resolves again from the package, so is not a custom mapping of it.
+ */
+async function isPackageImport(
+  key: string,
+  targetUrl: string,
+  pkgUrl: `${string}/`,
+  resolver: Resolver
+): Promise<boolean> {
+  if (key[0] !== '#') return false;
+  const imports = (await resolver.getPackageConfig(pkgUrl))?.imports;
+  const match = imports && getMapMatch(key, imports);
+  if (!match) return false;
+  return (
+    resolver.resolvePackageTarget(imports[match], pkgUrl, false, key.slice(match.length), true) ===
+    targetUrl
+  );
+}
+
 // A map pin of a package on a provider, applied to the locks in key order
 interface PinLock {
   key: string;
@@ -489,6 +509,8 @@ export async function extractLockConstraintsAndMap(
 
           // own name package resolution
           if (primaryPcfg && primaryPcfg.name === parsedKey.pkgName) return;
+          if (pkgUrl === primaryBase && (await isPackageImport(key, targetUrl, pkgUrl, resolver)))
+            return;
         }
 
         // Fallback - this resolution is non-standard, so we need to record it as
@@ -547,6 +569,13 @@ export async function extractLockConstraintsAndMap(
                 versionScope,
                 flattened
               };
+            }
+            if (
+              pkgUrl === scopePkgUrl &&
+              (await isPackageImport(key, targetUrl, pkgUrl, resolver))
+            ) {
+              locked.push([key, resolvedScopeUrl]);
+              return;
             }
           }
 

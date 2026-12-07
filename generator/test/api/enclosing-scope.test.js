@@ -19,18 +19,19 @@ const resolve = (generator, specifier, parentUrl) =>
 for (const inputPins of [true, false]) {
   for (const flattenScopes of [true, false]) {
     // A custom mapping of a CDN-wide scope applies to the packages of the CDN,
-    // ahead of the builtin the specifier would otherwise resolve to
+    // ahead of the builtin the specifier would otherwise resolve to, and stays
+    // in that scope through a round trip
     {
-      const generator = new Generator({
-        ...opts,
-        inputPins,
-        flattenScopes,
-        inputMap: { scopes: { [cdn]: { process: shim } } }
-      });
-      await generator.install('debug@4.4.0');
-      const map = generator.getMap();
-      assert.strictEqual(map.scopes[flattenScopes ? cdn : debug].process, shim);
+      const install = async inputMap => {
+        const generator = new Generator({ ...opts, inputPins, flattenScopes, inputMap });
+        await generator.install('debug@4.4.0');
+        return generator.getMap();
+      };
+      const map = await install({ scopes: { [cdn]: { process: shim } } });
+      assert.strictEqual(map.scopes[cdn].process, shim);
+      assert.strictEqual(map.scopes[debug]?.process, undefined);
       assert.ok(!JSON.stringify(map).includes('@jspm/core'));
+      assert.deepStrictEqual(await install(map), map);
     }
 
     // The mapping of the more specific scope wins, as in the browser

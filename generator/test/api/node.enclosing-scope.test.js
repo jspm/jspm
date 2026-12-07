@@ -41,22 +41,27 @@ for (const flattenScopes of [true, false]) {
   );
 }
 
-// As does one of a scope between the two, which is traced in place of the package
-{
-  const generator = new Generator({
-    ...opts,
-    inputMap: { scopes: { './node_modules/': { shared: './custom-shared.js' } } }
-  });
-  const { staticDeps } = await generator.link('app');
-  assert.ok(staticDeps.includes(url('./custom-shared.js')));
-  assert.strictEqual(
-    resolve(generator, 'shared', './main.js'),
-    url('./node_modules/shared/index.js')
-  );
-  assert.strictEqual(
-    resolve(generator, 'shared', './node_modules/dep/index.js'),
-    url('./custom-shared.js')
-  );
+// As does one of a scope between the two, which is traced in place of the
+// package and stays in its scope through a round trip
+for (const flattenScopes of [true, false]) {
+  const link = async inputMap => {
+    const generator = new Generator({ ...opts, flattenScopes, inputMap });
+    const { staticDeps } = await generator.link('app');
+    assert.ok(staticDeps.includes(url('./custom-shared.js')));
+    assert.strictEqual(
+      resolve(generator, 'shared', './main.js'),
+      url('./node_modules/shared/index.js')
+    );
+    assert.strictEqual(
+      resolve(generator, 'shared', './node_modules/dep/index.js'),
+      url('./custom-shared.js')
+    );
+    return generator.getMap();
+  };
+  const map = await link({ scopes: { './node_modules/': { shared: './custom-shared.js' } } });
+  assert.strictEqual(map.scopes['./node_modules/'].shared, './custom-shared.js');
+  assert.strictEqual(map.scopes['./node_modules/dep/']?.shared, undefined);
+  assert.deepStrictEqual(await link(map), map);
 }
 
 // A pin of the nested package stays ahead of it, through scope flattening
@@ -109,4 +114,34 @@ for (const scopedLink of [false, true]) {
   const target = scopedLink ? './node_modules/shared/index.js' : './custom-shared.js';
   assert.ok(staticDeps.includes(url(target)));
   assert.strictEqual(resolve(generator, 'shared', './main.js'), url(target));
+}
+
+// The package "imports" of the package are not custom mappings, for a nested
+// package without an entry of its own to take
+for (const [inputMap, target] of [
+  [{ scopes: { './': { '#utils': './utils.js' } } }, 'app'],
+  [{ imports: { '#utils': './utils.js' } }, './main.js']
+]) {
+  const generator = new Generator({ ...opts, inputMap });
+  await generator.link(target);
+  assert.strictEqual(resolve(generator, '#utils', './main.js'), url('./utils.js'));
+  assert.strictEqual(
+    resolve(generator, '#utils', './node_modules/dep/index.js'),
+    url('./node_modules/dep/utils.js')
+  );
+}
+
+// A custom resolution for a top-level module is for the top-level imports
+{
+  const generator = new Generator({
+    ...opts,
+    customResolver: (specifier, parentUrl) =>
+      specifier === 'shared' && parentUrl === url('./main.js') ? './custom-shared.js' : undefined
+  });
+  await generator.link('./main.js');
+  assert.strictEqual(resolve(generator, 'shared', './main.js'), url('./custom-shared.js'));
+  assert.strictEqual(
+    resolve(generator, 'shared', './node_modules/dep/index.js'),
+    url('./node_modules/shared/index.js')
+  );
 }

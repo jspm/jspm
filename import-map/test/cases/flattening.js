@@ -535,3 +535,28 @@ import { deepStrictEqual } from 'assert';
   flattened.flatten();
   deepStrictEqual(flattened.toJSON(), map);
 }
+
+// A URL mapping stays in its scope, as a module outside of it imports that
+// URL itself
+{
+  const map = {
+    scopes: {
+      'https://cdn.example/sub/': {
+        'https://cdn.example/a.js': 'https://cdn.example/b.js',
+        pkg: 'https://cdn.example/pkg@1.1.0/index.js'
+      }
+    }
+  };
+  const flattened = new ImportMap({ mapUrl: 'https://site.com/', map: structuredClone(map) });
+  flattened.flatten();
+  deepStrictEqual(flattened.toJSON(), {
+    scopes: {
+      'https://cdn.example/': { pkg: 'https://cdn.example/pkg@1.1.0/index.js' },
+      'https://cdn.example/sub/': { 'https://cdn.example/a.js': 'https://cdn.example/b.js' }
+    }
+  });
+  deepStrictEqual(
+    flattened.resolve('https://cdn.example/a.js', 'https://cdn.example/app.js'),
+    'https://cdn.example/a.js'
+  );
+}

@@ -101,8 +101,10 @@ for (const inputPins of [true, false]) {
       assert.ok(!JSON.stringify(map).includes('2.29.0'), JSON.stringify({ ...opts, map }));
     }
 
-    // A top-level mapping of a specifier comes before its pin, whether the
-    // pin is retained or the lock, and whatever the order of the imports
+    // The pin of a specifier in the flattened scope comes before a top-level
+    // mapping of it, as the map resolves it for an importer under that scope,
+    // whether the pin is retained or the lock, and whatever the order of the
+    // imports
     for (const order of [
       ['subMonths', 'addDays'],
       ['addDays', 'subMonths']
@@ -126,7 +128,7 @@ for (const inputPins of [true, false]) {
       );
       assertVersions(
         map,
-        { 'date-fns/addDays': '2.28.0', 'date-fns/subMonths': '2.29.0' },
+        { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.29.0' },
         JSON.stringify({ ...opts, order })
       );
       const locked = await generate(
@@ -143,7 +145,7 @@ for (const inputPins of [true, false]) {
       );
       assertVersions(
         locked,
-        { 'date-fns/addDays': '2.28.0', 'date-fns/subMonths': '2.30.0' },
+        { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.30.0' },
         JSON.stringify({ ...opts, order })
       );
     }

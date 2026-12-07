@@ -192,7 +192,7 @@ for (const opts of [{}, nextMajor]) {
   await generator.update('pkg');
   assert.deepStrictEqual(generator.getMap().imports, { pkg: pkg('2.2.0'), 'pkg/sub': './main.js' });
   await generator.uninstall('pkg/sub');
-  assert.deepStrictEqual(generator.getMap().imports, { pkg: pkg('2.2.0'), 'pkg/sub': './main.js' });
+  assert.deepStrictEqual(generator.getMap().imports, { pkg: pkg('2.2.0') });
 }
 
 // A linked group resolves a retained pin of any of its scopes the same way

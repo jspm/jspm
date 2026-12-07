@@ -373,6 +373,19 @@ export function getConstraintFor(
   return installs;
 }
 
+/**
+ * Whether a pin is of a builtin name to a package other than its polyfill. The
+ * name resolves to the polyfill ahead of any lock of it, so the pin can only
+ * be held as a custom mapping.
+ */
+function isBuiltinPin(key: string, pkg: ExactPackage, resolver: Resolver): boolean {
+  const builtin = resolver.resolveBuiltin(key);
+  return (
+    typeof builtin === 'object' &&
+    (builtin.target.registry !== pkg.registry || builtin.target.name !== pkg.name)
+  );
+}
+
 // A map pin of a package on a provider, applied to the locks in key order
 interface PinLock {
   key: string;
@@ -404,6 +417,7 @@ export async function extractLockConstraintsAndMap(
   locks: LockResolutions;
   constraints: VersionConstraints;
   maps: IImportMap;
+  locked: [key: string, scopeUrl: string][];
 }> {
   const locks: LockResolutions = {
     primary: Object.create(null),
@@ -414,6 +428,9 @@ export async function extractLockConstraintsAndMap(
     imports: Object.create(null),
     scopes: Object.create(null)
   };
+  // The entries that are not custom mappings, by key and scope, with "" for
+  // the top level, as the map resolves by its most specific entry for an import
+  const locked: [key: string, scopeUrl: string][] = [];
 
   // Primary version constraints taken from the map configuration base (if found)
   const primaryBase = await resolver.getPackageBase(mapUrl.href);
@@ -453,9 +470,10 @@ export async function extractLockConstraintsAndMap(
           // and there's a corresponding import/export map entry in that package,
           // then the resolution is standard and we can lock it:
           // Treat top-level package versions as a constraint.
-          if (parsedTarget) {
+          if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
             // Package "imports" and own-name resolutions don't constrain versions.
             if (key[0] === '#') return;
+            locked.push([key, '']);
             return {
               key,
               targetUrl,
@@ -514,9 +532,10 @@ export async function extractLockConstraintsAndMap(
 
             pkgUrls.add(pkgUrl);
 
-            if (parsedTarget) {
+            if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
               // Imports resolutions that resolve as expected can be skipped (no resolution data)
               if (key[0] === '#') return;
+              locked.push([key, resolvedScopeUrl]);
               return {
                 key,
                 targetUrl,
@@ -586,6 +605,7 @@ export async function extractLockConstraintsAndMap(
   }
   return {
     maps,
+    locked,
     constraints,
     locks: await enforceProviderConstraints(locks, provider, resolver, primaryBase)
   };

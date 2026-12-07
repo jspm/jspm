@@ -665,18 +665,19 @@ export class ImportMap implements IImportMap {
     const scopeMatches = this.#getScopeMatches(parentUrl);
     for (const [scope] of scopeMatches) {
       const scopeMatcher = this.#scopeMatchers[scope];
-      let mapMatch = getMapMatch.call(scopeMatcher, specifier, this.scopes[scope]);
+      let key = specifier;
+      let mapMatch = getMapMatch.call(scopeMatcher, key, this.scopes[scope]);
       if (!mapMatch && specifierUrl) {
         mapMatch =
           getMapMatch.call(
             scopeMatcher,
-            (specifier = rebase(specifier, this.mapUrl, this.rootUrl)),
+            (key = rebase(key, this.mapUrl, this.rootUrl)),
             this.scopes[scope]
           ) ||
           (this.rootUrl &&
             getMapMatch.call(
               scopeMatcher,
-              (specifier = rebase(specifier, this.mapUrl, null)),
+              (key = rebase(key, this.mapUrl, null)),
               this.scopes[scope]
             )) ||
           undefined;
@@ -684,7 +685,7 @@ export class ImportMap implements IImportMap {
       if (mapMatch) {
         const target = this.scopes[scope][mapMatch];
         const resolved = resolve(
-          target + specifier.slice(mapMatch.length),
+          target + key.slice(mapMatch.length),
           this.mapUrl,
           this.rootUrl
         );

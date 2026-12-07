@@ -380,3 +380,20 @@ for (const inputPins of [true, false]) {
     );
   }
 }
+
+// A package subpath ending in "/" is not a module
+{
+  const { generator, calls } = createGenerator(() => true, {
+    resolutions: { pkg: `${site}pkg/` }
+  });
+  generator.setVirtualSourceData(site, {
+    'package.json': '{}',
+    'slash-pkg.js': `import 'pkg/';`,
+    'pkg/package.json': '{}',
+    'pkg/index.js': 'export default 1;'
+  });
+  await generator.link(`${site}slash-pkg.js`);
+  assert.deepStrictEqual(calls, [
+    { specifier: 'pkg/', parentUrl: `${site}slash-pkg.js`, code: 'MODULE_NOT_FOUND' }
+  ]);
+}

@@ -80,6 +80,14 @@ export async function getPackageConfig(
       if (err) throw new JspmError(err);
     case 406:
     case 500:
+      // The CDN answers for every file of a package that it failed to build in
+      // this way. The package is then known not to be there, unlike for a
+      // request that failed.
+      if (res.status === 500 && (await res.text?.())?.trim() === 'build failed')
+        throw new JspmError(
+          `Unable to resolve ${pkgUrl} as its build failed on the JSPM CDN.`,
+          'MODULE_NOT_FOUND'
+        );
       return null;
     default:
       throw new JspmError(

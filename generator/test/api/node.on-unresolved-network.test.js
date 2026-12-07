@@ -6,7 +6,12 @@ import assert from 'assert';
 // else is a 404
 const site = 'https://unreadable.test/';
 const responses = {};
+// A package on the JSPM CDN that failed to build, and one that is unavailable
+const buildFailed = 'https://ga.jspm.io/npm:jspm-test-build-failed@1.0.0/';
+const unavailable = 'https://ga.jspm.io/npm:jspm-test-unavailable@1.0.0/';
 setFetch(async (url, init) => {
+  if (url.startsWith(buildFailed)) return new Response('build failed', { status: 500 });
+  if (url.startsWith(unavailable)) return new Response('', { status: 500 });
   if (!url.startsWith(site)) return fetch(url, init);
   const response = responses[url.slice(site.length)];
   if (response === 'throw') throw new TypeError('fetch failed');
@@ -18,7 +23,7 @@ setFetch(async (url, init) => {
 });
 
 let id = 0;
-async function link(source, pkg) {
+async function link(source, pkg, pkgUrl) {
   const base = `case${id++}/`;
   responses[`${base}package.json`] = '{}';
   responses[`${base}app.js`] = source;
@@ -29,7 +34,7 @@ async function link(source, pkg) {
     // the responses below are not to be read from, or left in, the fetch cache
     cache: false,
     fetchRetries: 0,
-    resolutions: { pkg: `${site}${base}pkg/` },
+    resolutions: { pkg: pkgUrl ?? `${site}${base}pkg/` },
     onUnresolved(specifier, parentUrl, error) {
       calls.push(error.code);
       return true;
@@ -94,4 +99,20 @@ for (const response of [500, 'throw']) {
   assert.ok(error, `#x with package.json ${response}`);
   assert.strictEqual(error.code, undefined);
   assert.deepStrictEqual(calls, []);
+}
+
+// A package that the JSPM CDN reports as failed to build is known not to be there,
+// unlike one that it fails to serve
+for (const source of [`import 'pkg';`, `import 'pkg/feature';`]) {
+  {
+    const { calls, error } = await link(source, {}, buildFailed);
+    assert.strictEqual(error, undefined);
+    assert.deepStrictEqual(calls, ['MODULE_NOT_FOUND']);
+  }
+  {
+    const { calls, error } = await link(source, {}, unavailable);
+    assert.ok(error);
+    assert.strictEqual(error.code, undefined);
+    assert.deepStrictEqual(calls, []);
+  }
 }

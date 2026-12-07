@@ -128,11 +128,6 @@ function hasUrlKey(map: ImportMap): boolean {
   return false;
 }
 
-function combineSubpaths(traceSubpath: '.' | `./${string}`): `./${string}` | '.' {
-  if (traceSubpath.endsWith('/')) throw new Error('Trailing slash subpaths unsupported');
-  return traceSubpath;
-}
-
 // The tracemap fully drives the installer
 /**
  * The roots of the generated map: top-level imports, and scoped link entries
@@ -1557,12 +1552,18 @@ export default class TraceMap {
       subpath,
       parentUrl
     );
+    // A CommonJS require of a folder resolves without its trailing slash
+    const exportSubpath =
+      parentIsCjs && subpath.endsWith('/') ? (subpath.slice(0, -1) as `./${string}`) : subpath;
+    if (exportSubpath.endsWith('/'))
+      throw new JspmError(
+        `Unable to resolve ${specifier}${importedFrom(parentUrl)}, as a package subpath ending in "/" is not a module.`,
+        'MODULE_NOT_FOUND'
+      );
     const resolved = await this.resolver.realPath(
       await this.resolver.resolveExport(
         installUrl,
-        combineSubpaths(
-          parentIsCjs && subpath.endsWith('/') ? (subpath.slice(0, -1) as `./${string}`) : subpath
-        ),
+        exportSubpath,
         cjsEnv,
         parentIsCjs,
         specifier,

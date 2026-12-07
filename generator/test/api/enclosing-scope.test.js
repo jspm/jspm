@@ -73,6 +73,20 @@ for (const inputPins of [true, false]) {
   );
 }
 
+// A custom top-level mapping that a package imports through stays at the top
+// level alone with input pins, for a later change of it to reach the package
+{
+  const install = async inputMap => {
+    const generator = new Generator({ ...opts, flattenScopes: false, inputMap });
+    await generator.install('debug@4.4.0');
+    return generator.getMap();
+  };
+  const map = await install({ imports: { ms: shim } });
+  assert.strictEqual(map.imports.ms, shim);
+  assert.strictEqual(map.scopes?.[debug]?.ms, undefined);
+  assert.deepStrictEqual(await install(map), map);
+}
+
 // An input map merged in later takes part in that precedence
 {
   const generator = new Generator({ ...opts, inputMap: { scopes: { [cdn]: { process: shim } } } });

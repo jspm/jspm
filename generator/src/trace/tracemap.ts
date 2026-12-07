@@ -655,10 +655,10 @@ export default class TraceMap {
     // otherwise flatten into the place of the mapping and be lost to it
     for (const [heldScope, key, heldTarget] of [...held]) {
       const heldUrl = resolveUrl(heldScope, map.mapUrl, map.rootUrl!);
+      if (!heldUrl.endsWith('/')) continue;
       for (const scope of Object.keys(map.scopes)) {
         const target = map.scopes[scope][key];
         if (target === undefined || target === heldTarget) continue;
-        if (!heldUrl.endsWith('/')) break;
         if (!resolveUrl(scope, map.mapUrl, map.rootUrl!).startsWith(heldUrl)) continue;
         held.push([scope, key, target]);
         delete map.scopes[scope][key];
@@ -966,8 +966,9 @@ export default class TraceMap {
   }
 
   // The scope entry of a traced import. An import that a custom mapping of the
-  // input map resolves is that mapping, in the scope it was given in, where an
-  // entry of the importing scope would take its place on the next pass.
+  // input map resolves is that mapping, in the scope or at the top level as it
+  // was given, where an entry of the importing scope would take its place on
+  // the next pass.
   private mapScopeImport(
     map: ImportMap,
     specifier: string,
@@ -976,15 +977,27 @@ export default class TraceMap {
     scopeUrl: string
   ) {
     const { mapUrl, rootUrl } = this.inputMap;
-    for (const [scope, url] of this.scopeMatches(parentUrl)) {
-      const mappings = this.inputMap.scopes[scope];
-      const key = getMapMatch(specifier, mappings);
-      if (!key) continue;
-      if (resolveUrl(mappings[key] + specifier.slice(key.length), mapUrl, rootUrl!) !== resolved)
+    let mappings = this.inputMap.imports;
+    let scope: [string, string] | undefined;
+    let key: string | undefined;
+    for (const match of this.scopeMatches(parentUrl)) {
+      if ((key = getMapMatch(specifier, this.inputMap.scopes[match[0]]))) {
+        mappings = this.inputMap.scopes[match[0]];
+        scope = match;
         break;
-      if (map.scopes[scope]?.[key] !== mappings[key])
-        map.set(key, resolveUrl(mappings[key], mapUrl, rootUrl!), url);
-      return;
+      }
+    }
+    // A top-level mapping is in the map with input pins alone, where it is
+    // otherwise only given to the scopes that import through it
+    if (this.inputPins) key ??= getMapMatch(specifier, mappings);
+    if (
+      key &&
+      resolveUrl(mappings[key] + specifier.slice(key.length), mapUrl, rootUrl!) === resolved
+    ) {
+      const target = resolveUrl(mappings[key], mapUrl, rootUrl!);
+      const entry = (scope ? map.scopes[scope[0]] : map.imports)?.[key];
+      if (entry === undefined) map.set(key, target, scope?.[1]);
+      if (entry === undefined || resolveUrl(entry, map.mapUrl, map.rootUrl!) === target) return;
     }
     const existing = map.scopes[scopeUrl]?.[specifier];
     if (!existing) {

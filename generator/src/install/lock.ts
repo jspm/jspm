@@ -400,9 +400,10 @@ async function isPackageImport(
   const imports = (await resolver.getPackageConfig(pkgUrl))?.imports;
   const match = imports && getMapMatch(key, imports);
   if (!match) return false;
-  return (
-    resolver.resolvePackageTarget(imports[match], pkgUrl, false, key.slice(match.length), true) ===
-    targetUrl
+  const subpath = key.slice(match.length);
+  return [false, true].some(
+    cjsEnv =>
+      resolver.resolvePackageTarget(imports[match], pkgUrl, cjsEnv, subpath, true) === targetUrl
   );
 }
 
@@ -536,7 +537,9 @@ export async function extractLockConstraintsAndMap(
           pkgUrls.add(scopePkgUrl);
 
           // We are careful here NOT to read the package.json for scopes yet,
-          // as this can be a very large fetch set for small map operations.
+          // as this can be a very large fetch set for small map operations. Only
+          // a "#" entry into the package of its own scope reads it, to tell a
+          // package "imports" resolution from a custom mapping.
           if (isPlain(key)) {
             // Get the package name and subpath in package specifier space.
             const parsedKey = parsePkg(key)!;

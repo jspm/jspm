@@ -166,8 +166,8 @@ export default class TraceMap {
   /** Whether the input map may map a URL, so that URL imports must consult it */
   private urlMapped = false;
   /**
-   * The onUnresolved decisions, by import. An import is decided once, as what
-   * it fails on is a property of URLs that do not change.
+   * The onUnresolved decisions, by import, or by URL for a URL import. An import
+   * is decided once, as what it fails on is a property of URLs that do not change.
    */
   unresolved = new Map<string, Promise<string | true>>();
   log: Log | undefined;
@@ -302,8 +302,10 @@ export default class TraceMap {
     if (seen.has(seenKey)) return;
     seen.add(seenKey);
 
-    const decision = this.unresolved.get(seenKey);
-    if (decision) return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+    if (this.unresolved.size) {
+      const decision = this.unresolved.get(this.urlImportKey(specifier, parentUrl) ?? seenKey);
+      if (decision) return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+    }
 
     this.log?.(
       'tracemap/visit',
@@ -372,8 +374,13 @@ export default class TraceMap {
     resolved?: string
   ): Promise<string | null | undefined> {
     if (!(error instanceof JspmError) || !unresolvedCodes.has(error.code!)) throw error;
-    // a module below a package.json that could not be read is not known to be missing
-    if (resolved !== undefined && this.resolver.isUnreadable(resolved)) throw error;
+    // Below a package.json that could not be read, for the module or for its
+    // importer, the failure is not known to be one of the module graph
+    if (
+      this.resolver.isUnreadable(parentUrl) ||
+      (resolved !== undefined && this.resolver.isUnreadable(resolved))
+    )
+      throw new JspmError(error.message);
     if (opts.unknownImporter && error.code === 'MODULE_NOT_FOUND') {
       this.log?.(
         'tracemap/warn',
@@ -384,16 +391,25 @@ export default class TraceMap {
     const { onUnresolved } = this.opts;
     if (!onUnresolved || !opts.traced) throw error;
 
-    let decision = this.unresolved.get(seenKey);
+    // A URL import is decided by its URL, for all of its importers, as its
+    // replacement is the mapping of that URL
+    const key = this.urlImportKey(specifier, parentUrl);
+    let decision = this.unresolved.get(key ?? seenKey);
     if (decision) {
       // the failure of the replacement itself rejects
       if ((await decision) === resolved) throw error;
       return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
     }
 
-    const key = this.urlImportKey(specifier, parentUrl);
     decision = (async () => {
-      const result = await onUnresolved(specifier, parentUrl, error);
+      let result;
+      try {
+        result = await onUnresolved(specifier, parentUrl, error);
+      } catch (e: any) {
+        throw new JspmError(
+          `onUnresolved error for "${specifier}": ${e.message}${importedFrom(parentUrl)}`
+        );
+      }
       if (result === true) return true;
       if (typeof result !== 'string' || !result) throw error;
       const url = new URL(result, this.mapUrl).href;
@@ -403,7 +419,7 @@ export default class TraceMap {
         );
       return url;
     })();
-    this.unresolved.set(seenKey, decision);
+    this.unresolved.set(key ?? seenKey, decision);
     const visited = await this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
 
     // Once its replacement has traced, a URL import is mapped to it by its URL,

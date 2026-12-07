@@ -26,6 +26,8 @@ async function link(source, pkg) {
   const calls = [];
   const generator = new Generator({
     env: ['production', 'browser'],
+    // the responses below are not to be read from, or left in, the fetch cache
+    cache: false,
     fetchRetries: 0,
     resolutions: { pkg: `${site}${base}pkg/` },
     onUnresolved(specifier, parentUrl, error) {
@@ -59,6 +61,7 @@ for (const response of [500, 503, 'throw']) {
   for (const source of [`import 'pkg';`, `import 'pkg/feature';`]) {
     const { calls, error } = await link(source, { 'package.json': response });
     assert.ok(error, `${source} with package.json ${response}`);
+    assert.strictEqual(error.code, undefined);
     assert.deepStrictEqual(calls, []);
   }
 }
@@ -70,6 +73,7 @@ for (const response of [503, 'throw']) {
     'main.js': response
   });
   assert.ok(error, `main.js ${response}`);
+  assert.strictEqual(error.code, undefined);
   assert.deepStrictEqual(calls, []);
 }
 
@@ -77,5 +81,17 @@ for (const response of [503, 'throw']) {
 for (const response of [503, 'throw']) {
   const { calls, error } = await link(`import './pkg/mod.js';`, { 'mod.js': response });
   assert.ok(error, `mod.js ${response}`);
+  assert.deepStrictEqual(calls, []);
+}
+
+// Nor what a module below a package.json that could not be read imports by name
+for (const response of [500, 'throw']) {
+  const { calls, error } = await link(`import './pkg/mod.js';`, {
+    'package.json': response,
+    'mod.js': `import '#x';`,
+    'x.js': 'export default 1;'
+  });
+  assert.ok(error, `#x with package.json ${response}`);
+  assert.strictEqual(error.code, undefined);
   assert.deepStrictEqual(calls, []);
 }

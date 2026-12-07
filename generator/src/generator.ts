@@ -513,7 +513,8 @@ export interface GeneratorOptions {
    *   importer of that URL.
    * - Anything else rejects the operation with the error.
    *
-   * The hook is called once for an import, and its decision then holds for the
+   * The hook is called once for an import, or once for a URL that is imported
+   * however many modules import it, and its decision then holds for the
    * generator. It is only called for failures that are a property of the module
    * graph, identified by `error.code`:
    * - `MODULE_NOT_FOUND`: the module, package, version or export does not exist,

@@ -44,7 +44,8 @@ for (const decision of [undefined, false, null]) {
   ]);
 }
 
-// true leaves the import out and continues, asking once per import
+// true leaves the import out and continues, asking once per import, and
+// once per URL for a URL import, whichever of its importers is visited first
 for (const inputPins of [true, false]) {
   const { generator, calls } = createGenerator(() => true, { inputPins });
   const { staticDeps, dynamicDeps } = await generator.link(`${site}app.js`);
@@ -56,14 +57,14 @@ for (const inputPins of [true, false]) {
   assert.deepStrictEqual(dynamicDeps, []);
   assert.deepStrictEqual(generator.getMap(), {});
   assert.deepStrictEqual(
-    calls.sort((a, b) => (a.specifier + a.parentUrl < b.specifier + b.parentUrl ? -1 : 1)),
+    calls
+      .map(({ specifier, parentUrl, code }) => `${new URL(specifier, parentUrl)} ${code}`)
+      .sort(),
     [
-      { specifier: './bad.js', parentUrl: `${site}app.js`, code: 'MODULE_PARSE_ERROR' },
-      { specifier: './bad.js', parentUrl: `${site}bad-again.js`, code: 'MODULE_PARSE_ERROR' },
-      { specifier: './missing-dynamic.js', parentUrl: `${site}app.js`, code: 'MODULE_NOT_FOUND' },
-      { specifier: './missing.js', parentUrl: `${site}app.js`, code: 'MODULE_NOT_FOUND' },
-      { specifier: './missing.js', parentUrl: `${site}dep.js`, code: 'MODULE_NOT_FOUND' },
-      { specifier: 'bun:test', parentUrl: `${site}app.js`, code: 'UNSUPPORTED_SCHEME' }
+      'bun:test UNSUPPORTED_SCHEME',
+      `${site}bad.js MODULE_PARSE_ERROR`,
+      `${site}missing-dynamic.js MODULE_NOT_FOUND`,
+      `${site}missing.js MODULE_NOT_FOUND`
     ]
   );
 
@@ -210,7 +211,7 @@ for (const opts of [{}, { inputPins: false, scopedLink: true }]) {
   await generator.link(`${site}scheme.js`);
   const map = generator.getMap();
   assert.deepStrictEqual(map, { imports: { 'bun:test': './empty.js' } });
-  assert.ok(calls.length <= 2);
+  assert.strictEqual(calls.length, 1);
 
   const { generator: roundtrip, calls: roundtripCalls } = createGenerator(() => false, {
     mapUrl: site,
@@ -261,4 +262,34 @@ for (const opts of [{}, { inputPins: false, scopedLink: true }]) {
   const { generator, calls } = createGenerator(() => true);
   await Promise.all([generator.link(`${site}dep.js`), generator.link(`${site}app.js`)]);
   assert.strictEqual(calls.filter(({ parentUrl }) => parentUrl === `${site}dep.js`).length, 1);
+}
+
+// A URL import has one replacement, whichever of its importers the hook answers for
+for (const inputPins of [true, false]) {
+  let replacements = 0;
+  const { generator, calls } = createGenerator(() => `./e${++replacements}.js`, {
+    mapUrl: site,
+    inputPins
+  });
+  generator.setVirtualSourceData(site, {
+    'package.json': '{}',
+    'app.js': `import './gone.js'; import './d1.js'; import './d2.js'; import './d3.js';`,
+    'd1.js': `import './gone.js';`,
+    'd2.js': `import './gone.js';`,
+    'd3.js': `import './gone.js';`,
+    'e1.js': 'export default 1;',
+    'e2.js': 'export default 2;'
+  });
+  const { staticDeps } = await generator.link(`${site}app.js`);
+  assert.strictEqual(calls.length, 1);
+  assert.ok(staticDeps.includes(`${site}e1.js`) && !staticDeps.includes(`${site}e2.js`));
+  assert.deepStrictEqual(generator.getMap(), { imports: { './gone.js': './e1.js' } });
+}
+
+// An error of the hook rejects as its own error
+{
+  const { generator } = createGenerator(() => {
+    throw new Error('hook failure');
+  });
+  await assert.rejects(generator.link(`${site}dep.js`), /onUnresolved error.*hook failure/);
 }

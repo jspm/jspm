@@ -233,6 +233,7 @@ export class Resolver {
             break;
           case 500:
             this.unreadable.add(`${pkgUrl}package.json`);
+          // falls through
           case 400:
           case 401:
           case 403:

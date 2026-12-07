@@ -58,11 +58,13 @@ for (const inputPins of [true, false]) {
   assert.deepStrictEqual(generator.getMap(), { imports: { [`${site}x`]: `${site}x.js` } });
 }
 
-// A URL mapping in a scope of the input map only applies to the importers in that scope
+// A URL mapping in a scope of the input map only applies to the importers in that scope.
+// Flattening is covered by @jspm/import-map, which the browser tests load as published.
 for (const inputPins of [true, false]) {
   const generator = new Generator({
     env: ['production', 'browser'],
     inputPins,
+    flattenScopes: false,
     inputMap: { scopes: { [`${site}sub/`]: { [`${site}a.js`]: `${site}b.js` } } }
   });
   generator.setVirtualSourceData(site, {

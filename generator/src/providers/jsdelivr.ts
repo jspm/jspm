@@ -34,6 +34,7 @@ export async function resolveLatestTarget(
     return { registry, name, version: version.toString() };
   }
   throw new JspmError(
-    `Unable to resolve ${registry}:${name}@${range} to a valid version${importedFrom(parentUrl)}`
+    `Unable to resolve ${registry}:${name}@${range} to a valid version${importedFrom(parentUrl)}`,
+    'MODULE_NOT_FOUND'
   );
 }

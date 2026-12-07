@@ -57,8 +57,6 @@ export interface InstalledResolution {
 export interface FlatInstalledResolution {
   export: `.${string}`;
   resolution: InstalledResolution;
-  // the URL the pin maps its specifier to
-  target: string;
 }
 
 export function resolveScopeGroup(
@@ -106,13 +104,33 @@ export function getFlattenedPins(
   return null;
 }
 
+// The pin of a subpath by the longest match, as in import map resolution: its
+// exact pin over a prefix pin, and a longer prefix pin over a shorter
+export function matchFlattenedPin(
+  pins: FlatInstalledResolution[],
+  subpath: `.${string}`
+): FlatInstalledResolution | null {
+  let match: FlatInstalledResolution | null = null;
+  for (const pin of pins) {
+    if (pin.export === subpath) return pin;
+    if (
+      pin.export.endsWith('/') &&
+      subpath.startsWith(pin.export) &&
+      (!match || pin.export.length > match.export.length)
+    )
+      match = pin;
+  }
+  return match;
+}
+
 /**
  * A scope locks one version per package, where the pins of a flattened scope
  * can be for more than one. The lock is taken from the pin of the package
  * itself, then of its whole subpath space, then of its most specific subpath,
  * then from the first in pin order. The pins that lock cannot hold are
- * retained, to be kept as custom mappings, along with those of the locked
- * version under a retained prefix pin, which would otherwise take them over.
+ * retained, to stand with it for their own subpaths, along with those of the
+ * locked version under a retained prefix pin, which would otherwise take them
+ * over.
  */
 export function splitFlattenedPins(pins: FlatInstalledResolution[]): {
   lock: FlatInstalledResolution;
@@ -551,8 +569,7 @@ export async function extractLockConstraintsAndMap(
       const flattenedLocks = (locks.flattened[versionScope!] ||= {});
       (flattenedLocks[pkgName] ||= []).push({
         export: subpath,
-        resolution: { installUrl: pkgUrl },
-        target: pin.targetUrl
+        resolution: { installUrl: pkgUrl }
       });
     } else {
       const slot = `${pin.scopeUrl}\n${pin.key}`;
@@ -613,8 +630,7 @@ async function enforceProviderConstraints(
         const newLock = await translateLock(lock.resolution, provider, resolver, scopeUrl);
         res.flattened[scopeUrl][pkgName].push({
           export: lock.export,
-          resolution: newLock,
-          target: lock.target
+          resolution: newLock
         });
       }
     }

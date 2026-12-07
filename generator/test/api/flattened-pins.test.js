@@ -4,8 +4,9 @@ import assert from 'assert';
 
 // A flattened scope can pin the subpaths of a package at more than one version.
 // The one lock of an importing package cannot hold those, so its pins are split
-// into that lock and the custom mappings of the pins of the other versions,
-// whatever the order of its imports. An update takes those mappings along.
+// into that lock and the pins of the other versions, which are retained to
+// stand with the lock for their own subpaths, whatever the order of its
+// imports. An update takes the retained pins along.
 
 const cdn = 'https://ga.jspm.io/';
 const importer = `${cdn}npm:flattened-pins-importer@1.0.0/`;
@@ -100,8 +101,8 @@ for (const inputPins of [true, false]) {
       assert.ok(!JSON.stringify(map).includes('2.29.0'), JSON.stringify({ ...opts, map }));
     }
 
-    // A retained pin comes before a top-level mapping of its specifier, as the
-    // mapping of a scope does, whatever the order of the imports
+    // A top-level mapping of a specifier comes before its pin, whether the
+    // pin is retained or the lock, and whatever the order of the imports
     for (const order of [
       ['subMonths', 'addDays'],
       ['addDays', 'subMonths']
@@ -125,8 +126,49 @@ for (const inputPins of [true, false]) {
       );
       assertVersions(
         map,
-        { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.29.0' },
+        { 'date-fns/addDays': '2.28.0', 'date-fns/subMonths': '2.29.0' },
         JSON.stringify({ ...opts, order })
+      );
+      const locked = await generate(
+        opts,
+        {
+          order: imports(order),
+          imports: {
+            'date-fns': `${cdn}npm:date-fns@2.29.0/esm/index.js`,
+            'date-fns/addDays': pinned('2.28.0', 'addDays')
+          }
+        },
+        { [cdn]: { 'date-fns/addDays': pinned('2.30.0', 'addDays') } },
+        link
+      );
+      assertVersions(
+        locked,
+        { 'date-fns/addDays': '2.28.0', 'date-fns/subMonths': '2.30.0' },
+        JSON.stringify({ ...opts, order })
+      );
+    }
+
+    // A retained prefix pin resolves through the exports of its version
+    {
+      const map = await generate(
+        opts,
+        { order: ['date-fns', 'date-fns/addDays'] },
+        {
+          [cdn]: {
+            'date-fns': `${cdn}npm:date-fns@2.29.0/esm/index.js`,
+            'date-fns/': `${cdn}npm:date-fns@2.28.0/`
+          }
+        },
+        link
+      );
+      const resolver = new ImportMap({ map, mapUrl: 'about:blank' });
+      assert.strictEqual(
+        resolver.resolve('date-fns', `${importer}index.js`),
+        `${cdn}npm:date-fns@2.29.0/esm/index.js`
+      );
+      assert.strictEqual(
+        resolver.resolve('date-fns/addDays', `${importer}index.js`),
+        pinned('2.28.0', 'addDays')
       );
     }
 
@@ -347,6 +389,59 @@ for (const inputMapFallbacks of [true, 'semver-compatible']) {
   assert.strictEqual(
     resolver.resolve('react/jsx-runtime', `${importer}index.js`),
     `${cdn}npm:react@18.3.1/jsx-runtime.js`
+  );
+}
+
+// A retained pin resolves its export by the conditions of the importing
+// module, as the lock does
+{
+  const dual = version => ({
+    'package.json': JSON.stringify({
+      name: 'flattened-pins-dual',
+      version,
+      exports: {
+        '.': { require: './index.cjs', default: './index.mjs' },
+        './x': { require: './x.cjs', default: './x.mjs' }
+      }
+    }),
+    'index.cjs': 'module.exports = 1;',
+    'index.mjs': 'export default 1;',
+    'x.cjs': 'module.exports = 2;',
+    'x.mjs': 'export default 2;'
+  });
+  const generator = new Generator({
+    mapUrl: 'about:blank',
+    defaultProvider: 'jspm.io',
+    env: ['production', 'browser', 'module'],
+    resolutions: { 'flattened-pins-importer': '1.0.0' },
+    inputMap: {
+      imports: { 'flattened-pins-importer': `${importer}index.js` },
+      scopes: {
+        [cdn]: {
+          'flattened-pins-dual': `${cdn}npm:flattened-pins-dual@1.0.0/index.cjs`,
+          'flattened-pins-dual/x': `${cdn}npm:flattened-pins-dual@1.1.0/x.cjs`
+        }
+      }
+    }
+  });
+  generator.setVirtualSourceData(importer, {
+    'package.json': JSON.stringify({
+      name: 'flattened-pins-importer',
+      version: '1.0.0',
+      exports: { '.': './index.js', './index.js!cjs': './index.js' },
+      dependencies: { 'flattened-pins-dual': '^1.0.0' }
+    }),
+    'index.js': `import 'flattened-pins-dual/x';`
+  });
+  for (const version of ['1.0.0', '1.1.0'])
+    generator.setVirtualSourceData(`${cdn}npm:flattened-pins-dual@${version}/`, dual(version));
+  await link(generator);
+  assert.strictEqual(
+    new ImportMap({ map: generator.getMap(), mapUrl: 'about:blank' }).resolve(
+      'flattened-pins-dual/x',
+      `${importer}index.js`
+    ),
+    `${cdn}npm:flattened-pins-dual@1.1.0/x.cjs`
   );
 }
 

@@ -1,11 +1,11 @@
 import { Semver } from 'sver';
-import { JspmError } from '../common/err.js';
 import { Log } from '../common/log.js';
 import { registryProviders } from '../providers/index.js';
 import { Resolver } from '../trace/resolver.js';
 import {
   FlatInstalledResolution,
   getFlattenedPins,
+  matchFlattenedPin,
   splitFlattenedPins,
   getResolution,
   InstalledResolution,
@@ -95,12 +95,6 @@ export interface InstallerOptions {
   inputMapFallbacks?: boolean | 'semver-compatible';
 }
 
-interface PinSplit {
-  lock: InstalledResolution;
-  // the retained pins by specifier, where there are any
-  mappings: Record<string, string> | null;
-}
-
 export class Installer {
   opts: InstallerOptions;
   installs: LockResolutions;
@@ -121,12 +115,16 @@ export class Installer {
   private _pkgsByKey: Map<string, ExactPackage[]> | null = null;
   // Index of constraints by registry:name for fast lookup
   private _constraintsByKey: Map<string, PackageConstraint[]> | null = null;
-  // Keeps the pins that the lock of a scope cannot hold as custom mappings of
-  // the scope, by specifier
-  retainPins: ((scope: `${string}/`, mappings: Record<string, string>) => void) | undefined;
+  // The pins of a flattened scope that the lock of a scope cannot hold, as
+  // they are for other versions of the package, by scope and package name.
+  // They stand with the lock, each for the subpaths that it pins.
+  private retainedPins = new Map<string, FlatInstalledResolution[]>();
   // The splits of the pins of a package in a flattened scope, by the versions
   // trusted of them. Every scope under the flattened scope shares them.
-  private pinSplits = new WeakMap<FlatInstalledResolution[], Map<string, Promise<PinSplit>>>();
+  private pinSplits = new WeakMap<
+    FlatInstalledResolution[],
+    Map<string, ReturnType<typeof splitFlattenedPins>>
+  >();
 
   constructor(
     baseUrl: `${string}/`,
@@ -408,6 +406,7 @@ export class Installer {
    * @param {string} pkgName The package specifier being installed.
    * @param {InstallMode} mode Specifies how to interact with existing installs.
    * @param {`${string}/` | null} pkgScope URL of the package scope in which this install is occurring, null if it's a top-level install.
+   * @param {`./${string}` | '.'} traceSubpath
    * @param {string} parentUrl URL of the parent for this install.
    * @returns {Promise<string | InstalledResolution>}
    */
@@ -415,101 +414,33 @@ export class Installer {
     pkgName: string,
     mode: InstallMode,
     pkgScope: `${string}/` | null = null,
+    traceSubpath: `./${string}` | '.',
     parentUrl: string
   ): Promise<InstalledResolution> {
-    return (await this.scopeInstall(pkgName, mode, pkgScope, parentUrl, false))!;
-  }
+    this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
 
-  /**
-   * Installs the package from what the map already holds for the scope, its
-   * lock or the pins of a flattened scope, without a new install.
-   */
-  async installHeld(
-    pkgName: string,
-    mode: InstallMode,
-    pkgScope: `${string}/`,
-    parentUrl: string
-  ): Promise<InstalledResolution | null> {
-    return this.scopeInstall(pkgName, mode, pkgScope, parentUrl, true);
-  }
+    // Anything installed in the scope of the installer's base URL is treated
+    // as top-level, and hits the primary locks. Anything else is treated as
+    // a secondary dependency:
+    // TODO: wire this concept through the whole codebase.
+    const isTopLevel = !pkgScope || pkgScope == this.installBaseUrl;
+    const versionScope =
+      !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
 
-  /**
-   * Whether an install of the scope keeps a resolution of the package that
-   * the scope holds: a freeze does, an update does not, and any other install
-   * does where it is in range for the scope.
-   */
-  async holds(
-    pkgName: string,
-    mode: InstallMode,
-    pkgScope: `${string}/`,
-    installUrl: string,
-    parentUrl: string
-  ): Promise<boolean> {
-    if (mode === 'freeze' || pkgScope == this.installBaseUrl) return true;
-    const { pjsonTarget } = await this.pjsonTarget(
-      pkgName,
-      resolveScopeGroup(pkgScope, this.opts.linkedScopes),
-      false,
-      parentUrl
-    );
-    if (!pjsonTarget) return true;
-    return mode !== 'latest-all' && (await this.inRange(installUrl, pjsonTarget.pkgTarget));
-  }
+    if (this.resolutions[pkgName])
+      return this.installTarget(
+        pkgName,
+        newPackageTarget(
+          this.resolutions[pkgName],
+          this.opts.baseUrl,
+          this.defaultRegistry,
+          pkgName
+        ),
+        mode,
+        isTopLevel ? null : versionScope,
+        parentUrl
+      );
 
-  // Splits the pins of the trusted versions into the lock and the mappings of
-  // the retained pins. A pin gives the version of its package and not the
-  // module, so a retained pin maps to its export in that version, as the lock
-  // does. A prefix pin has no one export, and maps as it was given.
-  private splitPins(
-    pkgName: string,
-    pins: FlatInstalledResolution[],
-    trusted: `${string}/`[],
-    parentUrl: string
-  ): Promise<PinSplit> {
-    let splits = this.pinSplits.get(pins);
-    if (!splits) this.pinSplits.set(pins, (splits = new Map()));
-    const key = trusted.join('\n');
-    let split = splits.get(key);
-    if (!split) {
-      split = (async () => {
-        const { lock, retained } = splitFlattenedPins(
-          pins.filter(pin => trusted.includes(pin.resolution.installUrl))
-        );
-        if (!retained.length) return { lock: lock.resolution, mappings: null };
-        const mappings: Record<string, string> = Object.create(null);
-        await Promise.all(
-          retained.map(async pin => {
-            const specifier = pkgName + pin.export.slice(1);
-            mappings[specifier] = pin.target;
-            if (pin.export.endsWith('/')) return;
-            try {
-              mappings[specifier] = await this.resolver.resolveExport(
-                pin.resolution.installUrl,
-                pin.export,
-                false,
-                false,
-                specifier,
-                parentUrl
-              );
-            } catch (e) {
-              if (!(e instanceof JspmError && e.code === 'MODULE_NOT_FOUND')) throw e;
-            }
-          })
-        );
-        return { lock: lock.resolution, mappings };
-      })();
-      splits.set(key, split);
-    }
-    return split;
-  }
-
-  // The install target that the pjson of the version scope gives the package
-  private async pjsonTarget(
-    pkgName: string,
-    versionScope: `${string}/` | null,
-    isTopLevel: boolean,
-    parentUrl: string
-  ) {
     // Fetch the version scope's pjson for dependency ranges:
     const definitelyVersionScope = versionScope || (await this.resolver.getPackageBase(parentUrl));
     const pcfg = (await this.resolver.getPackageConfig(definitelyVersionScope)) || {};
@@ -528,48 +459,6 @@ export class Installer {
         this.defaultRegistry,
         pkgName
       );
-    return { pjsonTarget, definitelyVersionScope };
-  }
-
-  private async scopeInstall(
-    pkgName: string,
-    mode: InstallMode,
-    pkgScope: `${string}/` | null,
-    parentUrl: string,
-    heldOnly: boolean
-  ): Promise<InstalledResolution | null> {
-    this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
-
-    // Anything installed in the scope of the installer's base URL is treated
-    // as top-level, and hits the primary locks. Anything else is treated as
-    // a secondary dependency:
-    // TODO: wire this concept through the whole codebase.
-    const isTopLevel = !pkgScope || pkgScope == this.installBaseUrl;
-    const versionScope =
-      !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
-
-    if (this.resolutions[pkgName]) {
-      if (heldOnly) return null;
-      return this.installTarget(
-        pkgName,
-        newPackageTarget(
-          this.resolutions[pkgName],
-          this.opts.baseUrl,
-          this.defaultRegistry,
-          pkgName
-        ),
-        mode,
-        isTopLevel ? null : versionScope,
-        parentUrl
-      );
-    }
-
-    const { pjsonTarget, definitelyVersionScope } = await this.pjsonTarget(
-      pkgName,
-      versionScope,
-      isTopLevel,
-      parentUrl
-    );
 
     const useLatestPjsonTarget =
       !!pjsonTarget &&
@@ -592,6 +481,10 @@ export class Installer {
           (pjsonTarget as InstallTarget).pkgTarget
         )))
     ) {
+      const retained =
+        !isTopLevel &&
+        (await this.retainedPin(pkgName, versionScope!, traceSubpath, mode, pjsonTarget));
+      if (retained) return retained;
       this.log?.(
         'installer/install',
         `existing lock for ${pkgName} from ${parentUrl} in scope ${pkgScope} is ${JSON.stringify(
@@ -601,12 +494,16 @@ export class Installer {
       return existingResolution;
     }
 
+    // An install that decides the lock anew decides for its retained pins too
+    if (!isTopLevel) this.retainedPins.delete(`${versionScope}\n${pkgName}`);
+
     // Pick up resolutions from flattened scopes like 'https://ga.jspm.io/"
     // for secondary installs. A freeze install trusts every pin of the package,
     // and any other those in range for the current pjson. The pins can be for
     // more than one version, so they are split into the one lock of the scope
-    // and the custom mappings of the pins that lock cannot hold. The lock then
-    // stands for the pins in every later install of the scope.
+    // and the pins that lock cannot hold, which are retained to stand with it.
+    // The lock and its retained pins then stand for the pins of the flattened
+    // scope in every later install of the scope.
     if (!isTopLevel && !useLatestPjsonTarget && this.opts.inputMapFallbacks !== false) {
       const pins = getFlattenedPins(this.installs, pkgName, versionScope!);
       if (pins) {
@@ -621,16 +518,13 @@ export class Installer {
           trusted = trusted.filter((_, i) => inRange[i]);
         }
         if (trusted.length) {
-          const { lock, mappings } = await this.splitPins(pkgName, pins, trusted, parentUrl);
-          // The lock is set with its mappings, so that it never stands without them
-          this.newInstalls = this.setResolution(pkgName, lock.installUrl, versionScope);
-          if (mappings) this.retainPins?.(versionScope!, mappings);
-          return lock;
+          const { lock, retained } = this.splitPins(pins, trusted);
+          this.newInstalls = this.setResolution(pkgName, lock.resolution.installUrl, versionScope);
+          if (retained.length) this.retainedPins.set(`${versionScope}\n${pkgName}`, retained);
+          return (matchFlattenedPin(retained, traceSubpath) ?? lock).resolution;
         }
       }
     }
-
-    if (heldOnly) return null;
 
     // Use the pjson target if it exists:
     if (pjsonTarget) {
@@ -664,6 +558,75 @@ export class Installer {
       parentUrl
     );
     return { installUrl };
+  }
+
+  private splitPins(pins: FlatInstalledResolution[], trusted: `${string}/`[]) {
+    let splits = this.pinSplits.get(pins);
+    if (!splits) this.pinSplits.set(pins, (splits = new Map()));
+    const key = trusted.join('\n');
+    let split = splits.get(key);
+    if (!split) {
+      split = splitFlattenedPins(pins.filter(pin => trusted.includes(pin.resolution.installUrl)));
+      splits.set(key, split);
+    }
+    return split;
+  }
+
+  // The retained pin of a subpath, which an install keeps as it does the lock:
+  // a freeze as it is, and any other where it is in range for the scope
+  private async retainedPin(
+    pkgName: string,
+    pkgScope: `${string}/`,
+    subpath: `./${string}` | '.',
+    mode: InstallMode,
+    pjsonTarget: InstallTarget | '' | false | undefined
+  ): Promise<InstalledResolution | null> {
+    const key = `${pkgScope}\n${pkgName}`;
+    const pins = this.retainedPins.get(key);
+    const pin = pins && matchFlattenedPin(pins, subpath);
+    if (!pin) return null;
+    const { installUrl } = pin.resolution;
+    if (
+      mode !== 'freeze' &&
+      pjsonTarget &&
+      !(await this.inRange(installUrl, pjsonTarget.pkgTarget))
+    ) {
+      this.retainedPins.set(
+        key,
+        pins.filter(pin => pin.resolution.installUrl !== installUrl)
+      );
+      return null;
+    }
+    return pin.resolution;
+  }
+
+  /**
+   * Whether an install of the scope keeps a resolution of the package that
+   * the scope holds: a freeze does, an update does not, and any other install
+   * does where it is in range for the scope.
+   */
+  async holds(
+    pkgName: string,
+    mode: InstallMode,
+    pkgScope: `${string}/`,
+    installUrl: string
+  ): Promise<boolean> {
+    if (mode === 'freeze' || pkgScope == this.installBaseUrl) return true;
+    const versionScope = resolveScopeGroup(pkgScope, this.opts.linkedScopes);
+    const pcfg = (await this.resolver.getPackageConfig(versionScope)) || {};
+    const pjsonTargetStr =
+      pcfg.dependencies?.[pkgName] ||
+      pcfg.peerDependencies?.[pkgName] ||
+      pcfg.optionalDependencies?.[pkgName];
+    if (!pjsonTargetStr) return true;
+    if (mode === 'latest-all') return false;
+    const { pkgTarget } = newPackageTarget(
+      pjsonTargetStr,
+      new URL(versionScope),
+      this.defaultRegistry,
+      pkgName
+    );
+    return this.inRange(installUrl, pkgTarget);
   }
 
   // Cached set of package URLs - built once then maintained incrementally
@@ -711,6 +674,8 @@ export class Installer {
       if (existing && existing.installUrl === installUrl) {
         changed = false;
       } else {
+        // A lock that moves takes its retained pins with it
+        if (existing) this.retainedPins.delete(`${pkgScope}\n${name}`);
         this.installs.secondary[pkgScope][name] = { installUrl };
         changed = true;
       }

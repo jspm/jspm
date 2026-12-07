@@ -3,6 +3,7 @@ import { ExactModule } from '@jspm/generator/install/package.js';
 // @ts-ignore
 import {
   getFlattenedPins,
+  matchFlattenedPin,
   splitFlattenedPins,
   translateProvider
 } from '@jspm/generator/install/lock.js';
@@ -225,13 +226,13 @@ const r = g.traceMap.resolver;
     { lock: './', retained: [] }
   );
 
-  // a retained pin keeps the target it was given
-  deepStrictEqual(
-    (await pins(subpaths)).find((pin: any) => pin.export === './addDays'),
-    {
-      export: './addDays',
-      resolution: { installUrl: `${cdn}npm:date-fns@2.28.0/` },
-      target: `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`
-    }
-  );
+  // a subpath takes its exact pin, then its longest prefix pin
+  const all = await pins({ ...subpaths, 'date-fns/': `${cdn}npm:date-fns@2.28.0/` });
+  for (const [subpath, pin] of [
+    ['./differenceInDays', './differenceInDays'],
+    ['./esm/subDays/index.js', './esm/'],
+    ['./subDays', './'],
+    ['.', undefined]
+  ] as const)
+    strictEqual(matchFlattenedPin(all, subpath)?.export, pin);
 }

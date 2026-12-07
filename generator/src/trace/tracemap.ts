@@ -912,7 +912,11 @@ export default class TraceMap {
               const existing = map.scopes[scopeUrl]?.[specifier];
               if (!existing) {
                 map.set(specifier, resolved, scopeUrl);
-              } else if (existing !== resolved && map.scopes[parentUrl]?.[specifier] !== resolved) {
+              } else if (
+                existing !== resolved &&
+                resolveUrl(existing, map.mapUrl, map.rootUrl!) !== resolved &&
+                map.scopes[parentUrl]?.[specifier] !== resolved
+              ) {
                 map.set(specifier, resolved, parentUrl);
               }
             }
@@ -1041,7 +1045,11 @@ export default class TraceMap {
           const existing = map.scopes[scopeUrl]?.[specifier];
           if (!existing) {
             map.set(specifier, resolved, scopeUrl);
-          } else if (existing !== resolved && map.scopes[parentUrl]?.[specifier] !== resolved) {
+          } else if (
+            existing !== resolved &&
+            resolveUrl(existing, map.mapUrl, map.rootUrl!) !== resolved &&
+            map.scopes[parentUrl]?.[specifier] !== resolved
+          ) {
             map.set(specifier, resolved, parentUrl);
           }
         }

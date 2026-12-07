@@ -80,8 +80,8 @@ for (const inputPins of [true, false]) {
   assert.strictEqual(resolve(generator, 'process', `${debug}src/browser.js`), core);
 }
 
-// A mapping for one package that flattens into the CDN-wide scope stays with
-// that package through a round trip
+// A mapping for one package stays in the scope of that package, through a
+// round trip
 {
   const install = async inputMap => {
     const generator = new Generator({ ...opts, inputMap });
@@ -89,8 +89,13 @@ for (const inputPins of [true, false]) {
     return generator.getMap();
   };
   const map = await install({ scopes: { [debug]: { process: shim } } });
-  assert.strictEqual(map.scopes[cdn].process, shim);
-  assert.ok(map.scopes[readableStream].process.startsWith(`${cdn}npm:@jspm/core@`));
+  assert.strictEqual(map.scopes[debug].process, shim);
+  assert.notStrictEqual(map.scopes[cdn].process, shim);
+  assert.ok(
+    new ImportMap({ map, mapUrl: import.meta.url })
+      .resolve('process', `${readableStream}readable-browser.js`)
+      .startsWith(`${cdn}npm:@jspm/core@`)
+  );
   assert.deepStrictEqual(await install(map), map);
 }
 
@@ -103,6 +108,7 @@ for (const inputPins of [true, false]) {
     return generator.getMap();
   };
   const map = await install({ scopes: { [readableStream]: { [stream]: shim } } });
-  assert.strictEqual(map.scopes[cdn][stream], shim);
+  assert.strictEqual(map.scopes[readableStream][stream], shim);
+  assert.strictEqual(map.scopes[cdn][stream], undefined);
   assert.deepStrictEqual(await install(map), map);
 }

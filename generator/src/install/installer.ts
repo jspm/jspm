@@ -4,6 +4,7 @@ import { Log } from '../common/log.js';
 import { registryProviders } from '../providers/index.js';
 import { Resolver } from '../trace/resolver.js';
 import {
+  FlatInstalledResolution,
   getFlattenedPins,
   splitFlattenedPins,
   getResolution,
@@ -94,6 +95,12 @@ export interface InstallerOptions {
   inputMapFallbacks?: boolean | 'semver-compatible';
 }
 
+interface PinSplit {
+  lock: InstalledResolution;
+  // the retained pins by specifier, where there are any
+  mappings: Record<string, string> | null;
+}
+
 export class Installer {
   opts: InstallerOptions;
   installs: LockResolutions;
@@ -114,9 +121,12 @@ export class Installer {
   private _pkgsByKey: Map<string, ExactPackage[]> | null = null;
   // Index of constraints by registry:name for fast lookup
   private _constraintsByKey: Map<string, PackageConstraint[]> | null = null;
-  // Keeps the pin of a specifier that the lock of its scope cannot hold as a
-  // custom mapping of the scope
-  retainPin: ((scope: `${string}/`, specifier: string, target: string) => void) | undefined;
+  // Keeps the pins that the lock of a scope cannot hold as custom mappings of
+  // the scope, by specifier
+  retainPins: ((scope: `${string}/`, mappings: Record<string, string>) => void) | undefined;
+  // The splits of the pins of a package in a flattened scope, by the versions
+  // trusted of them. Every scope under the flattened scope shares them.
+  private pinSplits = new WeakMap<FlatInstalledResolution[], Map<string, Promise<PinSplit>>>();
 
   constructor(
     baseUrl: `${string}/`,
@@ -446,6 +456,53 @@ export class Installer {
     return mode !== 'latest-all' && (await this.inRange(installUrl, pjsonTarget.pkgTarget));
   }
 
+  // Splits the pins of the trusted versions into the lock and the mappings of
+  // the retained pins. A pin gives the version of its package and not the
+  // module, so a retained pin maps to its export in that version, as the lock
+  // does. A prefix pin has no one export, and maps as it was given.
+  private splitPins(
+    pkgName: string,
+    pins: FlatInstalledResolution[],
+    trusted: `${string}/`[],
+    parentUrl: string
+  ): Promise<PinSplit> {
+    let splits = this.pinSplits.get(pins);
+    if (!splits) this.pinSplits.set(pins, (splits = new Map()));
+    const key = trusted.join('\n');
+    let split = splits.get(key);
+    if (!split) {
+      split = (async () => {
+        const { lock, retained } = splitFlattenedPins(
+          pins.filter(pin => trusted.includes(pin.resolution.installUrl))
+        );
+        if (!retained.length) return { lock: lock.resolution, mappings: null };
+        const mappings: Record<string, string> = Object.create(null);
+        await Promise.all(
+          retained.map(async pin => {
+            const specifier = pkgName + pin.export.slice(1);
+            mappings[specifier] = pin.target;
+            if (pin.export.endsWith('/')) return;
+            try {
+              mappings[specifier] = await this.resolver.resolveExport(
+                pin.resolution.installUrl,
+                pin.export,
+                false,
+                false,
+                specifier,
+                parentUrl
+              );
+            } catch (e) {
+              if (!(e instanceof JspmError && e.code === 'MODULE_NOT_FOUND')) throw e;
+            }
+          })
+        );
+        return { lock: lock.resolution, mappings };
+      })();
+      splits.set(key, split);
+    }
+    return split;
+  }
+
   // The install target that the pjson of the version scope gives the package
   private async pjsonTarget(
     pkgName: string,
@@ -552,49 +609,24 @@ export class Installer {
     // stands for the pins in every later install of the scope.
     if (!isTopLevel && !useLatestPjsonTarget && this.opts.inputMapFallbacks !== false) {
       const pins = getFlattenedPins(this.installs, pkgName, versionScope!);
-      let trusted: typeof pins = null;
-      if (pins && mode === 'freeze' && this.opts.inputMapFallbacks !== 'semver-compatible') {
-        trusted = pins;
-      } else if (pins && pjsonTarget) {
-        trusted = [];
-        for (const pin of pins) {
-          if (await this.inRange(pin.resolution.installUrl, pjsonTarget.pkgTarget))
-            trusted.push(pin);
+      if (pins) {
+        let trusted = [...new Set(pins.map(pin => pin.resolution.installUrl))];
+        if (mode !== 'freeze' || this.opts.inputMapFallbacks === 'semver-compatible') {
+          const inRange = await Promise.all(
+            trusted.map(
+              async installUrl =>
+                !!pjsonTarget && (await this.inRange(installUrl, pjsonTarget.pkgTarget))
+            )
+          );
+          trusted = trusted.filter((_, i) => inRange[i]);
         }
-      }
-      if (trusted?.length) {
-        const { lock, retained } = splitFlattenedPins(trusted);
-        // A pin gives the version of its package and not the module, so a
-        // retained pin maps to its export in that version, as the lock does.
-        // A prefix pin has no one export, and maps as it was given.
-        const mappings = await Promise.all(
-          retained.map(async pin => {
-            const specifier = pkgName + pin.export.slice(1);
-            if (pin.export.endsWith('/')) return [specifier, pin.target];
-            try {
-              return [
-                specifier,
-                await this.resolver.resolveExport(
-                  pin.resolution.installUrl,
-                  pin.export,
-                  false,
-                  false,
-                  specifier,
-                  parentUrl
-                )
-              ];
-            } catch (e) {
-              if (e instanceof JspmError && e.code === 'MODULE_NOT_FOUND')
-                return [specifier, pin.target];
-              throw e;
-            }
-          })
-        );
-        // The lock is set with its mappings, so that it never stands without them
-        this.newInstalls = this.setResolution(pkgName, lock.resolution.installUrl, versionScope);
-        for (const [specifier, target] of mappings)
-          this.retainPin?.(versionScope!, specifier, target);
-        return lock.resolution;
+        if (trusted.length) {
+          const { lock, mappings } = await this.splitPins(pkgName, pins, trusted, parentUrl);
+          // The lock is set with its mappings, so that it never stands without them
+          this.newInstalls = this.setResolution(pkgName, lock.installUrl, versionScope);
+          if (mappings) this.retainPins?.(versionScope!, mappings);
+          return lock;
+        }
       }
     }
 

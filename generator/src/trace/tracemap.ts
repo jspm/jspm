@@ -169,15 +169,21 @@ export default class TraceMap {
       log,
       this.resolver
     );
-    this.installer.retainPin = (scope, specifier, target) => {
+    this.installer.retainPins = (scope, mappings) => {
       const [key] = this.scopeMatches(scope).find(([, url]) => url === scope) ?? [scope];
-      if (specifier in (this.inputMap.scopes[key] ?? {})) return;
-      this.inputMap.set(specifier, target, key);
       let pins = this.flattenedPins.get(key);
       if (!pins) this.flattenedPins.set(key, (pins = new Set()));
-      pins.add(specifier);
+      for (const specifier in mappings) {
+        if (specifier in (this.inputMap.scopes[key] ?? {})) continue;
+        this.inputMap.set(specifier, mappings[specifier], key);
+        pins.add(specifier);
+      }
+      this.retainedScopes.add(scope);
     };
   }
+
+  // The scopes that have retained pins of flattened scopes
+  private retainedScopes = new Set<string>();
 
   // The input map mappings made for the retained pins of flattened scopes, by
   // scope. Unlike the mappings the input map was given, they are not input
@@ -1197,7 +1203,10 @@ export default class TraceMap {
       parentUrl
     );
     // The install retains a flattened pin of the specifier that its lock cannot hold
-    const retained = !toplevel && this.scopeMapping(specifier, parentUrl, parentPkgUrl);
+    const retained =
+      !toplevel &&
+      this.retainedScopes.has(resolveScopeGroup(parentPkgUrl, this.opts.linkedScopes)) &&
+      this.scopeMapping(specifier, parentUrl, parentPkgUrl);
     if (retained) return this.resolveScopeMapping(retained, specifier, parentUrl);
     const resolved = await this.resolver.realPath(
       await this.resolver.resolveExport(

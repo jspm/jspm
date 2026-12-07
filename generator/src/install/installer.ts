@@ -494,9 +494,6 @@ export class Installer {
       return existingResolution;
     }
 
-    // An install that decides the lock anew decides for its retained pins too
-    if (!isTopLevel) this.retainedPins.delete(`${versionScope}\n${pkgName}`);
-
     // Pick up resolutions from flattened scopes like 'https://ga.jspm.io/"
     // for secondary installs. A freeze install trusts every pin of the package,
     // and any other those in range for the current pjson. The pins can be for
@@ -520,11 +517,14 @@ export class Installer {
         if (trusted.length) {
           const { lock, retained } = this.splitPins(pins, trusted);
           this.newInstalls = this.setResolution(pkgName, lock.resolution.installUrl, versionScope);
-          if (retained.length) this.retainedPins.set(`${versionScope}\n${pkgName}`, retained);
+          this.retainedPins.set(`${versionScope}\n${pkgName}`, retained);
           return (matchFlattenedPin(retained, traceSubpath) ?? lock).resolution;
         }
       }
     }
+
+    // An install that decides the lock anew decides for its retained pins too
+    if (!isTopLevel) this.retainedPins.delete(`${versionScope}\n${pkgName}`);
 
     // Use the pjson target if it exists:
     if (pjsonTarget) {

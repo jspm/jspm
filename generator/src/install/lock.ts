@@ -472,8 +472,8 @@ export async function extractLockConstraintsAndMap(
           // Treat top-level package versions as a constraint.
           if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
             // Package "imports" and own-name resolutions don't constrain versions.
-            if (key[0] === '#') return;
             locked.push([key, '']);
+            if (key[0] === '#') return;
             return {
               key,
               targetUrl,
@@ -534,8 +534,8 @@ export async function extractLockConstraintsAndMap(
 
             if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
               // Imports resolutions that resolve as expected can be skipped (no resolution data)
-              if (key[0] === '#') return;
               locked.push([key, resolvedScopeUrl]);
+              if (key[0] === '#') return;
               return {
                 key,
                 targetUrl,

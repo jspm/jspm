@@ -919,7 +919,10 @@ async function getAnalysis(resolver: Resolver, resolvedUrl: string): Promise<Ana
   } catch (e: any) {
     if (!e.message || !e.message.startsWith('Parse error @:')) {
       return {
-        parseError: e
+        parseError:
+          e instanceof SyntaxError || e instanceof WebAssembly.CompileError
+            ? new JspmError(`Error parsing ${resolvedUrl}: ${e.message}`, 'MODULE_PARSE_ERROR')
+            : e
       };
     }
     // TODO: better parser errors
@@ -934,7 +937,10 @@ async function getAnalysis(resolver: Resolver, resolvedUrl: string): Promise<Ana
       errStack += '\n  ' + ' '.repeat(col - 1) + '^';
       if (lines.length > 1) errStack += '\n  ' + lines[line];
       return {
-        parseError: new JspmError(`${errStack}\n\nError parsing ${resolvedUrl}:${pos}`)
+        parseError: new JspmError(
+          `${errStack}\n\nError parsing ${resolvedUrl}:${pos}`,
+          'MODULE_PARSE_ERROR'
+        )
       };
     }
     throw e;

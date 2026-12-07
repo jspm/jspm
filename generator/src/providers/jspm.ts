@@ -392,7 +392,8 @@ async function lookupRange(
         throw new JspmError(
           `Unable to resolve ${registry}:${name}@${range} to a valid version${importedFrom(
             parentUrl
-          )}`
+          )}`,
+          'MODULE_NOT_FOUND'
         );
       }
     }

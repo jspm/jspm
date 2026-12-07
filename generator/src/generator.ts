@@ -500,6 +500,51 @@ export interface GeneratorOptions {
   ) => string | undefined | Promise<string | undefined>;
 
   /**
+   * Decides what happens to an import that cannot be resolved, instead of
+   * failing the operation. This is the counterpart of {@link GeneratorOptions.ignore}
+   * and {@link GeneratorOptions.customResolver} for imports that are only known
+   * to fail once they are traced.
+   *
+   * The return value decides the import:
+   * - `true` leaves it out of the map and continues, as if it were ignored.
+   * - A URL is used as its resolution and traced, as a customResolver result is.
+   *   If that URL fails in turn the operation rejects. For an import that is
+   *   itself a URL, this is a URL mapping of the map, so it applies to every
+   *   importer of that URL.
+   * - Anything else rejects the operation with the error.
+   *
+   * The hook is called at most once for an import in an operation, and only for
+   * failures that are a property of the module graph, identified by `error.code`:
+   * - `MODULE_NOT_FOUND`: the module, package, version or export does not exist,
+   *   or the package name is invalid.
+   * - `MODULE_PARSE_ERROR`: the source fails to parse.
+   * - `UNSUPPORTED_SCHEME`: the specifier uses a scheme that cannot be fetched.
+   *
+   * Network failures always reject, as do the specifiers passed to the operation
+   * itself, input map errors and customResolver errors.
+   *
+   * @param specifier The module specifier that failed to resolve
+   * @param parentUrl The URL of the module importing it
+   * @param error The resolution error
+   *
+   * @example
+   * ```js
+   * const unresolved = [];
+   * const generator = new Generator({
+   *   onUnresolved(specifier, parentUrl, error) {
+   *     unresolved.push({ specifier, parentUrl, code: error.code });
+   *     return true;
+   *   }
+   * });
+   * ```
+   */
+  onUnresolved?: (
+    specifier: string,
+    parentUrl: string,
+    error: JspmError
+  ) => string | boolean | null | void | Promise<string | boolean | null | void>;
+
+  /**
    * @default true
    *
    * Whether to flatten import map scopes into domain-groupings.
@@ -799,6 +844,7 @@ export class Generator {
     providerConfig = {},
     preserveSymlinks,
     customResolver,
+    onUnresolved,
     flattenScopes = true,
     combineSubpaths = true,
     expandWildcards = false,
@@ -912,6 +958,7 @@ export class Generator {
         resolutions,
         commonJS,
         customResolver,
+        onUnresolved,
         inputPins,
         inputMapFallbacks,
         linkedScopes: normalizedLinkedScopes
@@ -1035,6 +1082,7 @@ export class Generator {
           `Cannot link "${s}" as it is a package target rather than a module specifier. Use install() for package versions and subpath prefixes.`
         );
     }
+    this.traceMap.unresolved.clear();
     try {
       await Promise.all(
         specifier.map(specifier =>
@@ -1466,6 +1514,7 @@ export class Generator {
     // Retrace the matching roots of every group under the install mode, each
     // from its own parent, keeping the unknown importer tolerance of enumerated pins
     const { roots, unknownPins } = this.traceMap;
+    this.traceMap.unresolved.clear();
     const matches = (impt: string) =>
       names.some(name => impt === name || impt.startsWith(name + '/'));
     for (const [list, toplevel, parentUrl] of rootGroups(roots, this.mapUrl.href)) {
@@ -1495,6 +1544,7 @@ export class Generator {
   // importer and are traced tolerantly.
   private async _trace(imports: string[], mode: InstallMode, unknownImports: Set<string>) {
     const { roots } = this.traceMap;
+    this.traceMap.unresolved.clear();
     imports = await this.traceMap.expandRoots(imports, unknownImports);
     await Promise.all(
       imports.map(async impt => {
@@ -2553,6 +2603,7 @@ export {
 };
 
 export type {
+  JspmError,
   PublishOutput as DeployOutput,
   ExactModule,
   ExactPackage,

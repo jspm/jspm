@@ -8,6 +8,7 @@ import { expandExportsResolutions } from '../common/package.js';
 import { ImportMap, IImportMap, getMapMatch, getScopeMatches } from '@jspm/import-map';
 import { isBuiltinScheme, isMappableScheme, Resolver, TraceEntry } from './resolver.js';
 import { Log } from '../common/log.js';
+import { isVirtualUrl } from '../common/fetch.js';
 import {
   mergeConstraints,
   mergeLocks,
@@ -75,7 +76,20 @@ export interface TraceMapOptions extends InstallerOptions {
   inputPins?: boolean;
 
   inputMapFallbacks?: boolean | 'semver-compatible';
+
+  /**
+   * Decides a traced import that cannot be resolved: `true` to leave it out,
+   * or a URL to trace as its resolution.
+   */
+  onUnresolved?: (
+    specifier: string,
+    parentUrl: string,
+    error: JspmError
+  ) => string | boolean | null | void | Promise<string | boolean | null | void>;
 }
+
+// Failures that are a property of the module graph, rather than of the network
+const unresolvedCodes = new Set(['MODULE_NOT_FOUND', 'MODULE_PARSE_ERROR', 'UNSUPPORTED_SCHEME']);
 
 interface VisitOpts {
   static?: boolean;
@@ -88,6 +102,11 @@ interface VisitOpts {
    * resolve without failing the trace, logged as "tracemap/warn".
    */
   unknownImporter?: boolean;
+  /**
+   * The visited module is an import of a traced module, rather than a root
+   * of the operation, so its failure to resolve is offered to onUnresolved.
+   */
+  traced?: boolean;
   visitor?: (
     specifier: string,
     parentUrl: string,
@@ -146,6 +165,8 @@ export default class TraceMap {
   unknownPins = new Set<string>();
   /** Whether the input map may map a URL, so that URL imports must consult it */
   private urlMapped = false;
+  /** The onUnresolved decisions of the current operation, by import */
+  unresolved = new Map<string, Promise<string | true>>();
   log: Log | undefined;
   resolver: Resolver;
   customResolver?: (
@@ -278,6 +299,9 @@ export default class TraceMap {
     if (seen.has(seenKey)) return;
     seen.add(seenKey);
 
+    const decision = this.unresolved.get(seenKey);
+    if (decision) return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+
     this.log?.(
       'tracemap/visit',
       `Attempting to resolve ${specifier} to a module from ${parentUrl}, toplevel=${opts.toplevel}, mode=${opts.installMode}`
@@ -325,15 +349,84 @@ export default class TraceMap {
     try {
       resolved = await this.resolve(specifier, parentUrl, opts.installMode, opts.toplevel);
     } catch (e) {
-      if (!opts.unknownImporter || !(e instanceof JspmError && e.code === 'MODULE_NOT_FOUND'))
-        throw e;
+      return this._unresolved(specifier, opts, parentUrl, seen, seenKey, e);
+    }
+    return this._afterResolve(specifier, opts, parentUrl, seen, seenKey, resolved);
+  }
+
+  /**
+   * A traced import that fails to resolve is left out when it has no known
+   * importer, and is otherwise decided by onUnresolved, once for the operation.
+   * A root of the operation, or any other failure, rejects.
+   */
+  private async _unresolved(
+    specifier: string,
+    opts: VisitOpts,
+    parentUrl: string,
+    seen: Set<string>,
+    seenKey: string,
+    error: unknown,
+    resolved?: string
+  ): Promise<string | null | undefined> {
+    if (!(error instanceof JspmError) || !unresolvedCodes.has(error.code!)) throw error;
+    if (opts.unknownImporter && error.code === 'MODULE_NOT_FOUND') {
       this.log?.(
         'tracemap/warn',
-        `Skipping unresolvable ${specifier} with no known importer, imported from ${parentUrl}: ${e.message}`
+        `Skipping unresolvable ${specifier} with no known importer, imported from ${parentUrl}: ${error.message}`
       );
       return;
     }
-    return this._afterResolve(specifier, opts, parentUrl, seen, seenKey, resolved);
+    const { onUnresolved } = this.opts;
+    if (!onUnresolved || !opts.traced) throw error;
+
+    let decision = this.unresolved.get(seenKey);
+    if (decision) {
+      // the failure of the replacement itself rejects
+      if ((await decision) === resolved) throw error;
+      return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+    }
+
+    const key = this.urlImportKey(specifier, parentUrl);
+    decision = (async () => {
+      const result = await onUnresolved(specifier, parentUrl, error);
+      if (result === true) return true;
+      if (typeof result !== 'string' || !result) throw error;
+      const url = new URL(result, this.mapUrl).href;
+      if (key?.endsWith('/') && !url.endsWith('/'))
+        throw new JspmError(
+          `Unable to map ${key} to ${url} as an import map key ending in "/" must map to a URL ending in "/"${importedFrom(parentUrl)}.`
+        );
+      return url;
+    })();
+    this.unresolved.set(seenKey, decision);
+    const visited = await this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+
+    // Once its replacement has traced, a URL import is mapped to it by its URL,
+    // as any URL mapping
+    const replacement = await decision;
+    if (key && replacement !== true) {
+      this.inputMap.set(key, replacement);
+      this.urlMapped = true;
+    }
+    return visited;
+  }
+
+  private async _visitDecided(
+    specifier: string,
+    opts: VisitOpts,
+    parentUrl: string,
+    seen: Set<string>,
+    seenKey: string,
+    decision: Promise<string | true>
+  ): Promise<string | null | undefined> {
+    const replacement = await decision;
+    if (replacement === true) {
+      this.log?.('tracemap/warn', `Skipping unresolved ${specifier} imported from ${parentUrl}`);
+      // an edge of an earlier operation is not replayed by the map extraction
+      this.visitedEdges.delete(seenKey);
+      return;
+    }
+    return this._afterResolve(specifier, opts, parentUrl, seen, seenKey, replacement);
   }
 
   private _afterResolve(
@@ -346,7 +439,12 @@ export default class TraceMap {
   ): string | null | undefined | Promise<string | null | undefined> {
     if (isBuiltinScheme(resolved)) return null;
 
-    const cachedEntry = this.resolver.getAnalysis(resolved);
+    let cachedEntry: TraceEntry | null | undefined;
+    try {
+      cachedEntry = this.resolver.getAnalysis(resolved);
+    } catch {
+      // a cached parse error is thrown again by analyze
+    }
     if (cachedEntry !== undefined) {
       return this._afterAnalyze(specifier, opts, parentUrl, seen, seenKey, resolved, cachedEntry);
     }
@@ -365,10 +463,20 @@ export default class TraceMap {
     try {
       entry = await this.resolver.analyze(resolved);
     } catch (e) {
-      if (e instanceof JspmError)
-        throw new Error(`Unable to analyze ${resolved} imported from ${parentUrl}: ${e.message}`);
-      else
-        throw new Error(`Unable to analyze ${resolved} imported from ${parentUrl}`, { cause: e });
+      return this._unresolved(
+        specifier,
+        opts,
+        parentUrl,
+        seen,
+        seenKey,
+        e instanceof JspmError
+          ? new JspmError(
+              `Unable to analyze ${resolved} imported from ${parentUrl}: ${e.message}`,
+              e.code
+            )
+          : new Error(`Unable to analyze ${resolved} imported from ${parentUrl}`, { cause: e }),
+        resolved
+      );
     }
     return this._afterAnalyze(specifier, opts, parentUrl, seen, seenKey, resolved, entry);
   }
@@ -383,14 +491,18 @@ export default class TraceMap {
     entry: TraceEntry | null
   ): string | null | undefined | Promise<string | null | undefined> {
     if (entry === null) {
-      if (opts.unknownImporter) {
-        this.log?.(
-          'tracemap/warn',
-          `Skipping missing ${resolved} with no known importer, imported from ${parentUrl}`
-        );
-        return;
-      }
-      throw new Error(`Module not found ${resolved} imported from ${parentUrl}`);
+      return this._unresolved(
+        specifier,
+        opts,
+        parentUrl,
+        seen,
+        seenKey,
+        new JspmError(
+          `Module not found ${resolved} imported from ${parentUrl}`,
+          'MODULE_NOT_FOUND'
+        ),
+        resolved
+      );
     }
     if (entry.format === 'commonjs' && entry.usesCjs && !this.opts.commonJS) {
       throw new JspmError(
@@ -446,9 +558,8 @@ export default class TraceMap {
       }
     }
 
-    if (opts.toplevel && (isMappableScheme(specifier) || isPlain(specifier))) {
-      opts = { ...opts, toplevel: false };
-    }
+    const toplevel = opts.toplevel && !isMappableScheme(specifier) && !isPlain(specifier);
+    if (!opts.traced || toplevel !== opts.toplevel) opts = { ...opts, toplevel, traced: true };
 
     let pending: Promise<unknown>[] | undefined;
     for (const dep of allDeps) {
@@ -772,20 +883,25 @@ export default class TraceMap {
     const groups: [string[], boolean, string][] = [[roots.imports, true, this.mapUrl.href]];
     for (const [parentUrl, modules] of Object.entries(roots.scopes))
       groups.push([modules, false, parentUrl]);
-    for (const [roots, toplevel, parentUrl] of groups) {
-      if (!roots.length) continue;
-      const modules = await this.expandRoots(roots, this.unknownPins);
-      if (!modules.length) continue;
-      this.log?.('generator/extractMap', `Extracting map for ${modules.join(', ')}`);
-      await this._extractGroup(
-        modules,
-        map,
-        integrity,
-        toplevel,
-        staticList,
-        dynamicList,
-        parentUrl
-      );
+    try {
+      for (const [roots, toplevel, parentUrl] of groups) {
+        if (!roots.length) continue;
+        const modules = await this.expandRoots(roots, this.unknownPins);
+        if (!modules.length) continue;
+        this.log?.('generator/extractMap', `Extracting map for ${modules.join(', ')}`);
+        await this._extractGroup(
+          modules,
+          map,
+          integrity,
+          toplevel,
+          staticList,
+          dynamicList,
+          parentUrl
+        );
+      }
+    } finally {
+      // extraction ends the operation
+      this.unresolved.clear();
     }
 
     if (this.inputPins) this.pruneMappings(map, roots);
@@ -1055,7 +1171,8 @@ export default class TraceMap {
             visitor,
             installMode: 'freeze',
             toplevel: false,
-            unknownImporter
+            unknownImporter,
+            traced: true
           },
           parent,
           seen
@@ -1221,6 +1338,17 @@ export default class TraceMap {
     if ((!isPlain(specifier) || specifier === '..') && !isMappableScheme(specifier)) {
       const resolvedUrl = new URL(specifier, parentUrl);
       const resolvedHref = resolvedUrl.href;
+      if (!isFetchProtocol(resolvedUrl.protocol) && !isVirtualUrl(resolvedHref)) {
+        // a URL that cannot be fetched only resolves through a mapping
+        const mapped = this.inputMap.resolve(resolvedHref, parentUrl) as string;
+        if (mapped === resolvedHref)
+          throw new JspmError(
+            `Unsupported scheme "${resolvedUrl.protocol}" resolving ${specifier}${importedFrom(parentUrl)}`,
+            'UNSUPPORTED_SCHEME'
+          );
+        this.log?.('tracemap/resolve', `${specifier} ${parentUrl} -> ${mapped} (URL mapping)`);
+        return mapped;
+      }
       if (!parentIsCjs && specifier === resolvedHref) {
         const urlResolved = this.inputMap.resolve(resolvedHref, parentUrl) as string;
         if (
@@ -1239,10 +1367,6 @@ export default class TraceMap {
 
     if ((!isPlain(specifier) || specifier === '..') && !isMappableScheme(specifier)) {
       let resolvedUrl = new URL(specifier, parentUrl);
-      if (!isFetchProtocol(resolvedUrl.protocol))
-        throw new JspmError(
-          `Found unexpected protocol ${resolvedUrl.protocol}${importedFrom(parentUrl)}`
-        );
       const resolvedHref = resolvedUrl.href;
       const completed = await this.resolver.realPath(
         await this.resolver.finalizeResolve(resolvedHref, parentIsCjs, false, parentPkgUrl)
@@ -1313,7 +1437,11 @@ export default class TraceMap {
     }
 
     const parsed = parsePkg(specifier);
-    if (!parsed) throw new JspmError(`Invalid package name ${specifier}`);
+    if (!parsed)
+      throw new JspmError(
+        `Invalid package name ${specifier}${importedFrom(parentUrl)}`,
+        'MODULE_NOT_FOUND'
+      );
     const { pkgName, subpath } = parsed;
 
     // Own name import

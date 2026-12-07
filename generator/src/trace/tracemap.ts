@@ -150,6 +150,9 @@ export default class TraceMap {
   private committed: [map: ImportMap, flattenScopes: boolean] | null = null;
   // The custom mappings that imports resolved through, as scope and key
   private usedMappings = new Set<string>();
+  // The custom resolver results held as mappings, as scope URL and key with ""
+  // for the top level, which are for the importers they were resolved for
+  private resolverMappings = new Set<string>();
   mapUrl: URL;
   baseUrl: URL;
   rootUrl: URL | null;
@@ -794,6 +797,19 @@ export default class TraceMap {
         delete map.scopes[scope][key];
       }
     }
+    // As does another entry for its key in a scope under it, which would
+    // otherwise flatten into the place of the mapping and be lost to it
+    for (const [heldScope, key, heldTarget] of [...held]) {
+      const heldUrl = resolveUrl(heldScope, map.mapUrl, map.rootUrl!);
+      if (!heldUrl.endsWith('/')) continue;
+      for (const scope of Object.keys(map.scopes)) {
+        const target = map.scopes[scope][key];
+        if (target === undefined || target === heldTarget) continue;
+        if (!resolveUrl(scope, map.mapUrl, map.rootUrl!).startsWith(heldUrl)) continue;
+        held.push([scope, key, target]);
+        delete map.scopes[scope][key];
+      }
+    }
     map.flatten();
     for (const [scope, key, target] of held) map.set(key, target, scope);
     return map;
@@ -828,14 +844,17 @@ export default class TraceMap {
   private inputMapping(
     specifier: string,
     parentUrl: string,
-    scopeMatches: [string, string][]
+    scopeMatches: [string, string][],
+    toplevel: boolean
   ): string | null {
     let mappings = this.inputMap.imports;
     let scopeKey = '';
     let scopeUrl = '';
     let match: string | undefined;
     for (const [scope, url] of scopeMatches) {
-      if ((match = getMapMatch(specifier, this.inputMap.scopes[scope]))) {
+      const key = getMapMatch(specifier, this.inputMap.scopes[scope]);
+      if (key && !this.resolverMappings.has(`${url}\n${key}`)) {
+        match = key;
         mappings = this.inputMap.scopes[scope];
         scopeKey = scope;
         scopeUrl = url;
@@ -843,10 +862,11 @@ export default class TraceMap {
       }
     }
     match ??= getMapMatch(specifier, mappings);
-    if (!match) return null;
+    if (!match || (!scopeUrl && !toplevel && this.resolverMappings.has(`\n${match}`))) return null;
 
     // An entry that is not a custom mapping is ahead of the mapping when it is
-    // in a more specific scope, or is a longer match of the same scope
+    // in a more specific scope, or is a longer match of the same scope. A
+    // top-level resolution takes no lock from a scope.
     this.refreshInputLocks();
     for (let end = specifier.length; end > 0; ) {
       const key = specifier.slice(0, end);
@@ -854,7 +874,8 @@ export default class TraceMap {
         if (
           lockScope === scopeUrl
             ? key.length > match.length
-            : lockScope.length > scopeUrl.length &&
+            : !toplevel &&
+              lockScope.length > scopeUrl.length &&
               (lockScope === parentUrl ||
                 (lockScope.endsWith('/') && parentUrl.startsWith(lockScope)))
         )
@@ -1035,12 +1056,7 @@ export default class TraceMap {
             const scopeUrl =
               typeof cached === 'string' ? cached : this.resolver.getPackageBaseCached(parentUrl);
             if (scopeUrl) {
-              const existing = map.scopes[scopeUrl]?.[specifier];
-              if (!existing) {
-                map.set(specifier, resolved, scopeUrl);
-              } else if (existing !== resolved && map.scopes[parentUrl]?.[specifier] !== resolved) {
-                map.set(specifier, resolved, parentUrl);
-              }
+              this.mapScopeImport(map, specifier, parentUrl, resolved, scopeUrl);
             }
           }
         }
@@ -1093,6 +1109,52 @@ export default class TraceMap {
     const url = new URL(specifier, parentUrl).href;
     const parentIsCjs = this.resolver.getAnalysis(parentUrl)?.format === 'commonjs';
     return parentIsCjs && url.endsWith('/') ? url.slice(0, -1) : url;
+  }
+
+  // The scope entry of a traced import. An import that a custom mapping of the
+  // input map resolves is that mapping, in the scope or at the top level as it
+  // was given, where an entry of the importing scope would take its place on
+  // the next pass.
+  private mapScopeImport(
+    map: ImportMap,
+    specifier: string,
+    parentUrl: string,
+    resolved: string,
+    scopeUrl: string
+  ) {
+    const { mapUrl, rootUrl } = this.inputMap;
+    let mappings = this.inputMap.imports;
+    let scope: [string, string] | undefined;
+    let key: string | undefined;
+    for (const match of this.scopeMatches(parentUrl)) {
+      if ((key = getMapMatch(specifier, this.inputMap.scopes[match[0]]))) {
+        mappings = this.inputMap.scopes[match[0]];
+        scope = match;
+        break;
+      }
+    }
+    // A top-level mapping is in the map with input pins alone, where it is
+    // otherwise only given to the scopes that import through it
+    if (this.inputPins) key ??= getMapMatch(specifier, mappings);
+    if (
+      key &&
+      resolveUrl(mappings[key] + specifier.slice(key.length), mapUrl, rootUrl!) === resolved
+    ) {
+      const target = resolveUrl(mappings[key], mapUrl, rootUrl!);
+      const entry = (scope ? map.scopes[scope[0]] : map.imports)?.[key];
+      if (entry === undefined) map.set(key, target, scope?.[1]);
+      if (entry === undefined || resolveUrl(entry, map.mapUrl, map.rootUrl!) === target) return;
+    }
+    const existing = map.scopes[scopeUrl]?.[specifier];
+    if (!existing) {
+      map.set(specifier, resolved, scopeUrl);
+    } else if (
+      existing !== resolved &&
+      resolveUrl(existing, map.mapUrl, map.rootUrl!) !== resolved &&
+      map.scopes[parentUrl]?.[specifier] !== resolved
+    ) {
+      map.set(specifier, resolved, parentUrl);
+    }
   }
 
   // Without input pins the input map is not carried into the generated map, so
@@ -1164,12 +1226,7 @@ export default class TraceMap {
           const scopeOrPromise = this.resolver.getPackageBase(parentUrl);
           const scopeUrl =
             typeof scopeOrPromise === 'string' ? scopeOrPromise : await scopeOrPromise;
-          const existing = map.scopes[scopeUrl]?.[specifier];
-          if (!existing) {
-            map.set(specifier, resolved, scopeUrl);
-          } else if (existing !== resolved && map.scopes[parentUrl]?.[specifier] !== resolved) {
-            map.set(specifier, resolved, parentUrl);
-          }
+          this.mapScopeImport(map, specifier, parentUrl, resolved, scopeUrl);
         }
       }
     };
@@ -1349,6 +1406,7 @@ export default class TraceMap {
           this.inputMap.set(specifier, resolvedUrl, toplevel ? undefined : parentPkgUrl);
           this.urlMapped ||= isUrlKey(specifier);
           this.usedMappings.add(`${toplevel ? '' : parentPkgUrl}\n${specifier}`);
+          this.resolverMappings.add(`${toplevel ? '' : parentPkgUrl}\n${specifier}`);
 
           this.log?.(
             'tracemap/resolve',
@@ -1456,7 +1514,7 @@ export default class TraceMap {
     // The input map resolves an import by its most specific entry for it: a
     // custom mapping is the resolution, where any other entry is left to its
     // lock, over the mappings of the less specific scopes.
-    const mapped = this.inputMapping(specifier, parentUrl, this.scopeMatches(parentUrl));
+    const mapped = this.inputMapping(specifier, parentUrl, this.scopeMatches(parentUrl), toplevel);
     if (mapped) {
       const resolved = await this.resolver.realPath(mapped);
       this.log?.(

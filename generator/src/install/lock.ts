@@ -1,4 +1,4 @@
-import { IImportMap } from '@jspm/import-map';
+import { IImportMap, getMapMatch } from '@jspm/import-map';
 import { throwInternalError } from '../common/err.js';
 import { isPlain, resolveUrl } from '../common/url.js';
 import { Resolver } from '../trace/resolver.js';
@@ -386,6 +386,27 @@ function isBuiltinPin(key: string, pkg: ExactPackage, resolver: Resolver): boole
   );
 }
 
+/**
+ * Whether an entry is a package "imports" resolution of the package itself,
+ * which resolves again from the package, so is not a custom mapping of it.
+ */
+async function isPackageImport(
+  key: string,
+  targetUrl: string,
+  pkgUrl: `${string}/`,
+  resolver: Resolver
+): Promise<boolean> {
+  if (key[0] !== '#') return false;
+  const imports = (await resolver.getPackageConfig(pkgUrl))?.imports;
+  const match = imports && getMapMatch(key, imports);
+  if (!match) return false;
+  const subpath = key.slice(match.length);
+  return [false, true].some(
+    cjsEnv =>
+      resolver.resolvePackageTarget(imports[match], pkgUrl, cjsEnv, subpath, true) === targetUrl
+  );
+}
+
 // A map pin of a package on a provider, applied to the locks in key order
 interface PinLock {
   key: string;
@@ -472,8 +493,8 @@ export async function extractLockConstraintsAndMap(
           // Treat top-level package versions as a constraint.
           if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
             // Package "imports" and own-name resolutions don't constrain versions.
-            if (key[0] === '#') return;
             locked.push([key, '']);
+            if (key[0] === '#') return;
             return {
               key,
               targetUrl,
@@ -489,6 +510,8 @@ export async function extractLockConstraintsAndMap(
 
           // own name package resolution
           if (primaryPcfg && primaryPcfg.name === parsedKey.pkgName) return;
+          if (pkgUrl === primaryBase && (await isPackageImport(key, targetUrl, pkgUrl, resolver)))
+            return;
         }
 
         // Fallback - this resolution is non-standard, so we need to record it as
@@ -514,7 +537,9 @@ export async function extractLockConstraintsAndMap(
           pkgUrls.add(scopePkgUrl);
 
           // We are careful here NOT to read the package.json for scopes yet,
-          // as this can be a very large fetch set for small map operations.
+          // as this can be a very large fetch set for small map operations. Only
+          // a "#" entry into the package of its own scope reads it, to tell a
+          // package "imports" resolution from a custom mapping.
           if (isPlain(key)) {
             // Get the package name and subpath in package specifier space.
             const parsedKey = parsePkg(key)!;
@@ -534,8 +559,8 @@ export async function extractLockConstraintsAndMap(
 
             if (parsedTarget && !isBuiltinPin(key, parsedTarget.pkg, resolver)) {
               // Imports resolutions that resolve as expected can be skipped (no resolution data)
-              if (key[0] === '#') return;
               locked.push([key, resolvedScopeUrl]);
+              if (key[0] === '#') return;
               return {
                 key,
                 targetUrl,
@@ -547,6 +572,13 @@ export async function extractLockConstraintsAndMap(
                 versionScope,
                 flattened
               };
+            }
+            if (
+              pkgUrl === scopePkgUrl &&
+              (await isPackageImport(key, targetUrl, pkgUrl, resolver))
+            ) {
+              locked.push([key, resolvedScopeUrl]);
+              return;
             }
           }
 

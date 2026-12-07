@@ -44,7 +44,7 @@ for (const decision of [undefined, false, null]) {
   ]);
 }
 
-// true leaves the import out and continues, asking once per import for the operation
+// true leaves the import out and continues, asking once per import
 for (const inputPins of [true, false]) {
   const { generator, calls } = createGenerator(() => true, { inputPins });
   const { staticDeps, dynamicDeps } = await generator.link(`${site}app.js`);
@@ -67,10 +67,10 @@ for (const inputPins of [true, false]) {
     ]
   );
 
-  // the decision is not carried into the next operation
+  // an import is only decided once
   calls.length = 0;
   await generator.link(`${site}dep.js`);
-  assert.ok(calls.some(({ parentUrl }) => parentUrl === `${site}dep.js`));
+  assert.deepStrictEqual(calls, []);
 }
 
 // A URL is the resolution of the import, resolved to the map URL, and is traced
@@ -254,4 +254,11 @@ for (const opts of [{}, { inputPins: false, scopedLink: true }]) {
   generator.setVirtualSourceData(site, { ...files, 'memory.js': `import 'memory://app/x.js';` });
   const { staticDeps } = await generator.link(`${site}memory.js`);
   assert.deepStrictEqual(staticDeps.sort(), [`${site}memory.js`, 'memory://app/x.js']);
+}
+
+// Overlapping operations share the decision of an import
+{
+  const { generator, calls } = createGenerator(() => true);
+  await Promise.all([generator.link(`${site}dep.js`), generator.link(`${site}app.js`)]);
+  assert.strictEqual(calls.filter(({ parentUrl }) => parentUrl === `${site}dep.js`).length, 1);
 }

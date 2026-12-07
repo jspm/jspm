@@ -165,7 +165,10 @@ export default class TraceMap {
   unknownPins = new Set<string>();
   /** Whether the input map may map a URL, so that URL imports must consult it */
   private urlMapped = false;
-  /** The onUnresolved decisions of the current operation, by import */
+  /**
+   * The onUnresolved decisions, by import. An import is decided once, as what
+   * it fails on is a property of URLs that do not change.
+   */
   unresolved = new Map<string, Promise<string | true>>();
   log: Log | undefined;
   resolver: Resolver;
@@ -356,8 +359,8 @@ export default class TraceMap {
 
   /**
    * A traced import that fails to resolve is left out when it has no known
-   * importer, and is otherwise decided by onUnresolved, once for the operation.
-   * A root of the operation, or any other failure, rejects.
+   * importer, and is otherwise decided by onUnresolved, once. A root of the
+   * operation, or any other failure, rejects.
    */
   private async _unresolved(
     specifier: string,
@@ -885,25 +888,20 @@ export default class TraceMap {
     const groups: [string[], boolean, string][] = [[roots.imports, true, this.mapUrl.href]];
     for (const [parentUrl, modules] of Object.entries(roots.scopes))
       groups.push([modules, false, parentUrl]);
-    try {
-      for (const [roots, toplevel, parentUrl] of groups) {
-        if (!roots.length) continue;
-        const modules = await this.expandRoots(roots, this.unknownPins);
-        if (!modules.length) continue;
-        this.log?.('generator/extractMap', `Extracting map for ${modules.join(', ')}`);
-        await this._extractGroup(
-          modules,
-          map,
-          integrity,
-          toplevel,
-          staticList,
-          dynamicList,
-          parentUrl
-        );
-      }
-    } finally {
-      // extraction ends the operation
-      this.unresolved.clear();
+    for (const [roots, toplevel, parentUrl] of groups) {
+      if (!roots.length) continue;
+      const modules = await this.expandRoots(roots, this.unknownPins);
+      if (!modules.length) continue;
+      this.log?.('generator/extractMap', `Extracting map for ${modules.join(', ')}`);
+      await this._extractGroup(
+        modules,
+        map,
+        integrity,
+        toplevel,
+        staticList,
+        dynamicList,
+        parentUrl
+      );
     }
 
     if (this.inputPins) this.pruneMappings(map, roots);

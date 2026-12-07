@@ -513,8 +513,9 @@ export interface GeneratorOptions {
    *   importer of that URL.
    * - Anything else rejects the operation with the error.
    *
-   * The hook is called at most once for an import in an operation, and only for
-   * failures that are a property of the module graph, identified by `error.code`:
+   * The hook is called once for an import, and its decision then holds for the
+   * generator. It is only called for failures that are a property of the module
+   * graph, identified by `error.code`:
    * - `MODULE_NOT_FOUND`: the module, package, version or export does not exist,
    *   or the package name is invalid.
    * - `MODULE_PARSE_ERROR`: the source fails to parse.
@@ -1082,7 +1083,6 @@ export class Generator {
           `Cannot link "${s}" as it is a package target rather than a module specifier. Use install() for package versions and subpath prefixes.`
         );
     }
-    this.traceMap.unresolved.clear();
     try {
       await Promise.all(
         specifier.map(specifier =>
@@ -1514,7 +1514,6 @@ export class Generator {
     // Retrace the matching roots of every group under the install mode, each
     // from its own parent, keeping the unknown importer tolerance of enumerated pins
     const { roots, unknownPins } = this.traceMap;
-    this.traceMap.unresolved.clear();
     const matches = (impt: string) =>
       names.some(name => impt === name || impt.startsWith(name + '/'));
     for (const [list, toplevel, parentUrl] of rootGroups(roots, this.mapUrl.href)) {
@@ -1544,7 +1543,6 @@ export class Generator {
   // importer and are traced tolerantly.
   private async _trace(imports: string[], mode: InstallMode, unknownImports: Set<string>) {
     const { roots } = this.traceMap;
-    this.traceMap.unresolved.clear();
     imports = await this.traceMap.expandRoots(imports, unknownImports);
     await Promise.all(
       imports.map(async impt => {

@@ -91,6 +91,12 @@ interface VisitOpts {
   ) => Promise<boolean | void>;
 }
 
+function isEmptyMap(map: ImportMap): boolean {
+  for (const _ in map.imports) return false;
+  for (const _ in map.scopes) return false;
+  return true;
+}
+
 function combineSubpaths(traceSubpath: '.' | `./${string}`): `./${string}` | '.' {
   if (traceSubpath.endsWith('/')) throw new Error('Trailing slash subpaths unsupported');
   return traceSubpath;
@@ -252,7 +258,11 @@ export default class TraceMap {
     ) {
       try {
         const url = new URL(specifier, parentUrl);
-        if (this.resolver.getAnalysis(url.href) !== undefined) {
+        // a URL mapping of the input map is left to the full resolution
+        if (
+          this.resolver.getAnalysis(url.href) !== undefined &&
+          (isEmptyMap(this.inputMap) || this.inputMap.resolve(url.href, parentUrl) === url.href)
+        ) {
           resolved = url.href;
         }
       } catch {}
@@ -671,6 +681,16 @@ export default class TraceMap {
         if (integrity) map.setIntegrity(resolved, entry.integrity);
 
         // Build map entries
+        if ((!isPlain(specifier) || specifier === '..') && !isMappableScheme(specifier)) {
+          // A URL import that resolves to another URL is mapped by its URL. As
+          // a URL key ending in "/" is a prefix mapping, a CommonJS require of
+          // a folder is keyed without its trailing slash.
+          const url = new URL(specifier, parentUrl).href;
+          if (url !== resolved) {
+            const parentIsCjs = this.resolver.getAnalysis(parentUrl)?.format === 'commonjs';
+            map.set(parentIsCjs && url.endsWith('/') ? url.slice(0, -1) : url, resolved);
+          }
+        }
         if (isToplevel) {
           if (isPlain(specifier) || isMappableScheme(specifier)) {
             const existing = map.imports[specifier];

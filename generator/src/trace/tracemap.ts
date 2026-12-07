@@ -17,6 +17,13 @@ import {
 } from '../install/lock.js';
 
 // TODO: options as trace-specific / stored as top-level per top-level load
+interface ScopeMapping {
+  // the scope key of the input map
+  scope: string;
+  key: string;
+  type: 'subscope' | 'scope' | 'linked scope';
+}
+
 export interface TraceMapOptions extends InstallerOptions {
   /**
    * Whether or not to trace the dependency tree as systemJS modules.
@@ -175,6 +182,20 @@ export default class TraceMap {
       log,
       this.resolver
     );
+  }
+
+  // The input map as its input pins carry into the output map, without the
+  // scopes whose retained pins were all dropped
+  private inputPinMap(): IImportMap {
+    const scopes: Record<string, Record<string, string>> = Object.create(null);
+    for (const [scope, mappings] of Object.entries(this.inputMap.scopes)) {
+      if (Object.keys(mappings).length) scopes[scope] = mappings;
+    }
+    return { imports: this.inputMap.imports, scopes, integrity: this.inputMap.integrity };
+  }
+
+  private scopeMatches(parentUrl: string): [string, string][] {
+    return getScopeMatches(parentUrl, this.inputMap.scopes, this.inputMap.mapUrl);
   }
 
   async addInputMap(
@@ -580,7 +601,7 @@ export default class TraceMap {
     const map = new ImportMap({ mapUrl: this.mapUrl, rootUrl: this.rootUrl });
 
     // Input pins carry the input map's custom mappings into the output
-    if (this.inputPins) map.extend(this.inputMap);
+    if (this.inputPins) map.extend(this.inputPinMap());
 
     // Clear visited URLs for cache pruning - will be populated during this extraction
     this.resolver.visitedUrls.clear();
@@ -896,6 +917,98 @@ export default class TraceMap {
     return await this.installer!.installTarget(name, target, opts, null, this.mapUrl.href);
   }
 
+  // The custom mapping of a specifier in the scopes of its parent package: a
+  // subscope of the package, then its own scope, then for a linked scope the
+  // scopes of its master
+  private scopeMapping(
+    specifier: string,
+    parentUrl: string,
+    parentPkgUrl: `${string}/`
+  ): ScopeMapping | null {
+    const scopeMatches = this.scopeMatches(parentUrl);
+    for (const [scope, url] of scopeMatches) {
+      if (!url.startsWith(parentPkgUrl)) continue;
+      const key = getMapMatch(specifier, this.inputMap.scopes[scope]);
+      if (key) return { scope, key, type: url === parentPkgUrl ? 'scope' : 'subscope' };
+    }
+    if (this.opts.linkedScopes) {
+      const masterScope = resolveScopeGroup(parentPkgUrl, this.opts.linkedScopes);
+      if (masterScope !== parentPkgUrl) {
+        for (const [scope] of this.scopeMatches(masterScope)) {
+          const key = getMapMatch(specifier, this.inputMap.scopes[scope]);
+          if (key) return { scope, key, type: 'linked scope' };
+        }
+      }
+    }
+    return null;
+  }
+
+  private async resolveScopeMapping(
+    { scope, key, type }: ScopeMapping,
+    specifier: string,
+    parentUrl: string
+  ): Promise<string> {
+    const resolved = await this.resolver.realPath(
+      resolveUrl(
+        this.inputMap.scopes[scope][key] + specifier.slice(key.length),
+        this.inputMap.mapUrl,
+        this.inputMap.rootUrl!
+      )
+    );
+    this.log?.('tracemap/resolve', `${specifier} ${parentUrl} -> ${resolved} (${type} resolution)`);
+    return resolved;
+  }
+
+  /**
+   * A retained pin of a scope is the custom mapping of a specifier into the
+   * package its scope locks, at another version. An install of the scope
+   * treats it as it does the lock: a freeze keeps it, an update replaces it,
+   * and any other install replaces it where it is out of range. As for a
+   * top-level package, a replaced pin is dropped where the resulting lock has
+   * its export, to resolve with the package again, and is otherwise left in
+   * place.
+   */
+  private async reconcileScopePin(
+    { scope, key }: ScopeMapping,
+    mode: InstallMode,
+    parentPkgUrl: `${string}/`,
+    parentUrl: string
+  ): Promise<boolean> {
+    const parsed = isPlain(key) && parsePkg(key);
+    if (!parsed) return false;
+    const { installs } = this.installer!;
+    const lock =
+      installs.secondary[resolveScopeGroup(parentPkgUrl, this.opts.linkedScopes)]?.[parsed.pkgName];
+    const pkg = lock && this.resolver.pm.parseUrlPkg(lock.installUrl)?.pkg;
+    const targetUrl = resolveUrl(
+      this.inputMap.scopes[scope][key],
+      this.inputMap.mapUrl,
+      this.inputMap.rootUrl!
+    );
+    const target = this.resolver.pm.parseUrlPkg(targetUrl)?.pkg;
+    if (!pkg || target?.registry !== pkg.registry || target.name !== pkg.name) return false;
+    if (
+      await this.installer!.holds(
+        parsed.pkgName,
+        mode,
+        parentPkgUrl,
+        await this.resolver.getPackageBase(targetUrl)
+      )
+    )
+      return false;
+    const { installUrl } = await this.installer!.install(
+      parsed.pkgName,
+      mode,
+      parentPkgUrl,
+      parsed.subpath,
+      parentUrl
+    );
+    if (!(await this.hasExport(installUrl, parsed.subpath, key))) return false;
+    // The scope stays, as the input map caches its scopes
+    delete this.inputMap.scopes[scope]?.[key];
+    return true;
+  }
+
   async resolve(
     specifier: string,
     parentUrl: string,
@@ -1013,82 +1126,15 @@ export default class TraceMap {
       return resolvedUrl.href;
     }
 
-    // Subscope override
-    const scopeMatches = getScopeMatches(parentUrl, this.inputMap.scopes, this.inputMap.mapUrl);
-    const pkgSubscopes = scopeMatches.filter(([, url]) => url.startsWith(parentPkgUrl));
-    if (pkgSubscopes.length) {
-      for (const [scope] of pkgSubscopes) {
-        const mapMatch = getMapMatch(specifier, this.inputMap.scopes[scope]);
-        if (mapMatch) {
-          const resolved = await this.resolver.realPath(
-            resolveUrl(
-              this.inputMap.scopes[scope][mapMatch] + specifier.slice(mapMatch.length),
-              this.inputMap.mapUrl,
-              this.inputMap.rootUrl!
-            )
-          );
-          this.log?.(
-            'tracemap/resolve',
-            `${specifier} ${parentUrl} -> ${resolved} (subscope resolution)`
-          );
-          return resolved;
-        }
-      }
-    }
-
-    // Scope override
-    // TODO: isn't this subsumed by previous check?
-    const userScopeMatch = scopeMatches.find(([, url]) => url === parentPkgUrl);
-    if (userScopeMatch) {
-      const imports = this.inputMap.scopes[userScopeMatch[0]];
-      const userImportsMatch = getMapMatch(specifier, imports);
-      const userImportsResolved = userImportsMatch
-        ? await this.resolver.realPath(
-            resolveUrl(
-              imports[userImportsMatch] + specifier.slice(userImportsMatch.length),
-              this.inputMap.mapUrl,
-              this.inputMap.rootUrl!
-            )
-          )
-        : null;
-      if (userImportsResolved) {
-        this.log?.(
-          'tracemap/resolve',
-          `${specifier} ${parentUrl} -> ${userImportsResolved} (scope resolution)`
-        );
-        return userImportsResolved;
-      }
-    }
-
-    // Linked scope fallback: if the parent is in a linked secondary scope,
-    // check the master scope's inputMap entries
-    if (this.opts.linkedScopes) {
-      const masterScope = resolveScopeGroup(parentPkgUrl, this.opts.linkedScopes);
-      if (masterScope !== parentPkgUrl) {
-        const masterScopeMatches = getScopeMatches(
-          masterScope,
-          this.inputMap.scopes,
-          this.inputMap.mapUrl
-        );
-        for (const [scope] of masterScopeMatches) {
-          const mapMatch = getMapMatch(specifier, this.inputMap.scopes[scope]);
-          if (mapMatch) {
-            const resolved = await this.resolver.realPath(
-              resolveUrl(
-                this.inputMap.scopes[scope][mapMatch] + specifier.slice(mapMatch.length),
-                this.inputMap.mapUrl,
-                this.inputMap.rootUrl!
-              )
-            );
-            this.log?.(
-              'tracemap/resolve',
-              `${specifier} ${parentUrl} -> ${resolved} (linked scope resolution)`
-            );
-            return resolved;
-          }
-        }
-      }
-    }
+    // An install of the scope other than a freeze reconciles its retained pins
+    let scopeMapping = this.scopeMapping(specifier, parentUrl, parentPkgUrl);
+    while (
+      scopeMapping &&
+      installOpts !== 'freeze' &&
+      (await this.reconcileScopePin(scopeMapping, installOpts, parentPkgUrl, parentUrl))
+    )
+      scopeMapping = this.scopeMapping(specifier, parentUrl, parentPkgUrl);
+    if (scopeMapping) return this.resolveScopeMapping(scopeMapping, specifier, parentUrl);
 
     // User import overrides
     const userImportsMatch = getMapMatch(specifier, this.inputMap.imports);

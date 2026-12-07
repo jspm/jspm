@@ -599,6 +599,9 @@ export interface GeneratorOptions {
    * prefix matching even when the version is incompatible with what they need.
    *
    * - `true` (default): All flattened scope resolutions are trusted as locks.
+   *   Where the scope pins a package at more than one version, a dependent
+   *   package is locked to one of them, and the pins of the others stand with
+   *   that lock for their own subpaths.
    * - `false`: Flattened scope resolutions from the inputMap are ignored entirely.
    *   Dependencies are resolved fresh from package.json ranges.
    * - `'semver-compatible'`: Flattened scope resolutions are only used when they

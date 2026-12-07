@@ -171,9 +171,28 @@ export default class TraceMap {
     );
     this.installer.retainPin = (scope, specifier, target) => {
       const [key] = this.scopeMatches(scope).find(([, url]) => url === scope) ?? [scope];
-      if (!(specifier in (this.inputMap.scopes[key] ?? {})))
-        this.inputMap.set(specifier, target, key);
+      if (specifier in (this.inputMap.scopes[key] ?? {})) return;
+      this.inputMap.set(specifier, target, key);
+      let pins = this.flattenedPins.get(key);
+      if (!pins) this.flattenedPins.set(key, (pins = new Set()));
+      pins.add(specifier);
     };
+  }
+
+  // The input map mappings made for the retained pins of flattened scopes, by
+  // scope. Unlike the mappings the input map was given, they are not input
+  // pins: the output map takes those that are traced.
+  private flattenedPins = new Map<string, Set<string>>();
+
+  // The input map as its input pins carry into the output map
+  private inputPinMap(): IImportMap {
+    const scopes: Record<string, Record<string, string>> = Object.create(null);
+    for (const [scope, mappings] of Object.entries(this.inputMap.scopes)) {
+      const pins = this.flattenedPins.get(scope);
+      const keys = Object.keys(mappings).filter(key => !pins?.has(key));
+      if (keys.length) scopes[scope] = Object.fromEntries(keys.map(key => [key, mappings[key]]));
+    }
+    return { imports: this.inputMap.imports, scopes, integrity: this.inputMap.integrity };
   }
 
   private scopeMatches(parentUrl: string): [string, string][] {
@@ -577,7 +596,7 @@ export default class TraceMap {
     const map = new ImportMap({ mapUrl: this.mapUrl, rootUrl: this.rootUrl });
 
     // Input pins carry the input map's custom mappings into the output
-    if (this.inputPins) map.extend(this.inputMap);
+    if (this.inputPins) map.extend(this.inputPinMap());
 
     // Clear visited URLs for cache pruning - will be populated during this extraction
     this.resolver.visitedUrls.clear();
@@ -904,13 +923,16 @@ export default class TraceMap {
 
   /**
    * A retained pin of a scope is the custom mapping of a specifier into the
-   * package its scope locks, at another version. An update of the scope
-   * takes it along, as for a top-level package: it is dropped where the
-   * updated lock has its export, to resolve with the package again, and is
-   * otherwise left in place.
+   * package its scope locks, at another version. An install of the scope
+   * treats it as it does the lock: a freeze keeps it, an update replaces it,
+   * and any other install replaces it where it is out of range. As for a
+   * top-level package, a replaced pin is dropped where the resulting lock has
+   * its export, to resolve with the package again, and is otherwise left in
+   * place.
    */
   private async reconcileScopePin(
     { scope, key }: ScopeMapping,
+    mode: InstallMode,
     parentPkgUrl: `${string}/`,
     parentUrl: string
   ): Promise<boolean> {
@@ -920,22 +942,32 @@ export default class TraceMap {
     const lock =
       installs.secondary[resolveScopeGroup(parentPkgUrl, this.opts.linkedScopes)]?.[parsed.pkgName];
     const pkg = lock && this.resolver.pm.parseUrlPkg(lock.installUrl)?.pkg;
-    const target = this.resolver.pm.parseUrlPkg(
-      resolveUrl(this.inputMap.scopes[scope][key], this.inputMap.mapUrl, this.inputMap.rootUrl!)
-    )?.pkg;
+    const targetUrl = resolveUrl(
+      this.inputMap.scopes[scope][key],
+      this.inputMap.mapUrl,
+      this.inputMap.rootUrl!
+    );
+    const target = this.resolver.pm.parseUrlPkg(targetUrl)?.pkg;
     if (!pkg || target?.registry !== pkg.registry || target.name !== pkg.name) return false;
+    if (
+      await this.installer!.holds(
+        parsed.pkgName,
+        mode,
+        parentPkgUrl,
+        await this.resolver.getPackageBase(targetUrl),
+        parentUrl
+      )
+    )
+      return false;
     const { installUrl } = await this.installer!.install(
       parsed.pkgName,
-      'latest-all',
+      mode,
       parentPkgUrl,
       parentUrl
     );
     if (!(await this.hasExport(installUrl, parsed.subpath, key))) return false;
-    const mappings = this.inputMap.scopes[scope];
-    if (mappings) {
-      delete mappings[key];
-      if (!Object.keys(mappings).length) delete this.inputMap.scopes[scope];
-    }
+    // The scope stays, as the input map caches its scopes
+    delete this.inputMap.scopes[scope]?.[key];
     return true;
   }
 
@@ -1044,18 +1076,28 @@ export default class TraceMap {
       return resolvedUrl.href;
     }
 
-    // An update of the scope takes its retained pins with it
+    // An install of the scope other than a freeze reconciles its retained pins
     let scopeMapping = this.scopeMapping(specifier, parentUrl, parentPkgUrl);
     while (
       scopeMapping &&
-      installOpts === 'latest-all' &&
-      (await this.reconcileScopePin(scopeMapping, parentPkgUrl, parentUrl))
+      installOpts !== 'freeze' &&
+      (await this.reconcileScopePin(scopeMapping, installOpts, parentPkgUrl, parentUrl))
     )
       scopeMapping = this.scopeMapping(specifier, parentUrl, parentPkgUrl);
     if (scopeMapping) return this.resolveScopeMapping(scopeMapping, specifier, parentUrl);
 
     // User import overrides
     const userImportsMatch = getMapMatch(specifier, this.inputMap.imports);
+    // The pin of a flattened scope comes before a top-level mapping, as the
+    // mapping of a scope does, so the pins are split before it is taken
+    if (userImportsMatch && !toplevel && isPlain(specifier)) {
+      const pkgName = parsePkg(specifier)?.pkgName;
+      if (pkgName) {
+        await this.installer!.installHeld(pkgName, installOpts, parentPkgUrl, parentUrl);
+        const retained = this.scopeMapping(specifier, parentUrl, parentPkgUrl);
+        if (retained) return this.resolveScopeMapping(retained, specifier, parentUrl);
+      }
+    }
     const userImportsResolved = userImportsMatch
       ? await this.resolver.realPath(
           resolveUrl(

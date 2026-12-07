@@ -1,4 +1,5 @@
 import { Semver } from 'sver';
+import { JspmError } from '../common/err.js';
 import { Log } from '../common/log.js';
 import { registryProviders } from '../providers/index.js';
 import { Resolver } from '../trace/resolver.js';
@@ -406,30 +407,52 @@ export class Installer {
     pkgScope: `${string}/` | null = null,
     parentUrl: string
   ): Promise<InstalledResolution> {
-    this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
+    return (await this.scopeInstall(pkgName, mode, pkgScope, parentUrl, false))!;
+  }
 
-    // Anything installed in the scope of the installer's base URL is treated
-    // as top-level, and hits the primary locks. Anything else is treated as
-    // a secondary dependency:
-    // TODO: wire this concept through the whole codebase.
-    const isTopLevel = !pkgScope || pkgScope == this.installBaseUrl;
-    const versionScope =
-      !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
+  /**
+   * Installs the package from what the map already holds for the scope, its
+   * lock or the pins of a flattened scope, without a new install.
+   */
+  async installHeld(
+    pkgName: string,
+    mode: InstallMode,
+    pkgScope: `${string}/`,
+    parentUrl: string
+  ): Promise<InstalledResolution | null> {
+    return this.scopeInstall(pkgName, mode, pkgScope, parentUrl, true);
+  }
 
-    if (this.resolutions[pkgName])
-      return this.installTarget(
-        pkgName,
-        newPackageTarget(
-          this.resolutions[pkgName],
-          this.opts.baseUrl,
-          this.defaultRegistry,
-          pkgName
-        ),
-        mode,
-        isTopLevel ? null : versionScope,
-        parentUrl
-      );
+  /**
+   * Whether an install of the scope keeps a resolution of the package that
+   * the scope holds: a freeze does, an update does not, and any other install
+   * does where it is in range for the scope.
+   */
+  async holds(
+    pkgName: string,
+    mode: InstallMode,
+    pkgScope: `${string}/`,
+    installUrl: string,
+    parentUrl: string
+  ): Promise<boolean> {
+    if (mode === 'freeze' || pkgScope == this.installBaseUrl) return true;
+    const { pjsonTarget } = await this.pjsonTarget(
+      pkgName,
+      resolveScopeGroup(pkgScope, this.opts.linkedScopes),
+      false,
+      parentUrl
+    );
+    if (!pjsonTarget) return true;
+    return mode !== 'latest-all' && (await this.inRange(installUrl, pjsonTarget.pkgTarget));
+  }
 
+  // The install target that the pjson of the version scope gives the package
+  private async pjsonTarget(
+    pkgName: string,
+    versionScope: `${string}/` | null,
+    isTopLevel: boolean,
+    parentUrl: string
+  ) {
     // Fetch the version scope's pjson for dependency ranges:
     const definitelyVersionScope = versionScope || (await this.resolver.getPackageBase(parentUrl));
     const pcfg = (await this.resolver.getPackageConfig(definitelyVersionScope)) || {};
@@ -448,6 +471,48 @@ export class Installer {
         this.defaultRegistry,
         pkgName
       );
+    return { pjsonTarget, definitelyVersionScope };
+  }
+
+  private async scopeInstall(
+    pkgName: string,
+    mode: InstallMode,
+    pkgScope: `${string}/` | null,
+    parentUrl: string,
+    heldOnly: boolean
+  ): Promise<InstalledResolution | null> {
+    this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
+
+    // Anything installed in the scope of the installer's base URL is treated
+    // as top-level, and hits the primary locks. Anything else is treated as
+    // a secondary dependency:
+    // TODO: wire this concept through the whole codebase.
+    const isTopLevel = !pkgScope || pkgScope == this.installBaseUrl;
+    const versionScope =
+      !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
+
+    if (this.resolutions[pkgName]) {
+      if (heldOnly) return null;
+      return this.installTarget(
+        pkgName,
+        newPackageTarget(
+          this.resolutions[pkgName],
+          this.opts.baseUrl,
+          this.defaultRegistry,
+          pkgName
+        ),
+        mode,
+        isTopLevel ? null : versionScope,
+        parentUrl
+      );
+    }
+
+    const { pjsonTarget, definitelyVersionScope } = await this.pjsonTarget(
+      pkgName,
+      versionScope,
+      isTopLevel,
+      parentUrl
+    );
 
     const useLatestPjsonTarget =
       !!pjsonTarget &&
@@ -499,12 +564,41 @@ export class Installer {
       }
       if (trusted?.length) {
         const { lock, retained } = splitFlattenedPins(trusted);
+        // A pin gives the version of its package and not the module, so a
+        // retained pin maps to its export in that version, as the lock does.
+        // A prefix pin has no one export, and maps as it was given.
+        const mappings = await Promise.all(
+          retained.map(async pin => {
+            const specifier = pkgName + pin.export.slice(1);
+            if (pin.export.endsWith('/')) return [specifier, pin.target];
+            try {
+              return [
+                specifier,
+                await this.resolver.resolveExport(
+                  pin.resolution.installUrl,
+                  pin.export,
+                  false,
+                  false,
+                  specifier,
+                  parentUrl
+                )
+              ];
+            } catch (e) {
+              if (e instanceof JspmError && e.code === 'MODULE_NOT_FOUND')
+                return [specifier, pin.target];
+              throw e;
+            }
+          })
+        );
+        // The lock is set with its mappings, so that it never stands without them
         this.newInstalls = this.setResolution(pkgName, lock.resolution.installUrl, versionScope);
-        for (const pin of retained)
-          this.retainPin?.(versionScope!, pkgName + pin.export.slice(1), pin.target);
+        for (const [specifier, target] of mappings)
+          this.retainPin?.(versionScope!, specifier, target);
         return lock.resolution;
       }
     }
+
+    if (heldOnly) return null;
 
     // Use the pjson target if it exists:
     if (pjsonTarget) {

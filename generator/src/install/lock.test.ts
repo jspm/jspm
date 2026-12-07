@@ -196,6 +196,15 @@ const r = g.traceMap.resolver;
     retained: ['./addDays', './esm/']
   });
 
+  // then the first in pin order
+  deepStrictEqual(
+    await split({
+      'date-fns/subDays': `${cdn}npm:date-fns@2.29.0/esm/subDays/index.js`,
+      'date-fns/addDays': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`
+    }),
+    { lock: './subDays', retained: ['./addDays'] }
+  );
+
   // a pin of the locked version under a retained prefix pin is retained with it
   deepStrictEqual(
     await split({

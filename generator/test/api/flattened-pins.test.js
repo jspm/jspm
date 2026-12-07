@@ -18,7 +18,7 @@ const prefixAndExact = exact => ({
 
 // Runs an operation on a generator of the importer, whose later imports
 // resolve only once its first has, for the output map
-async function generate(opts, { range = '^2.0.0', order }, scopes, run) {
+async function generate(opts, { range = '^2.0.0', order, imports = {} }, scopes, run) {
   const generator = new Generator({
     mapUrl: 'about:blank',
     defaultProvider: 'jspm.io',
@@ -26,15 +26,20 @@ async function generate(opts, { range = '^2.0.0', order }, scopes, run) {
     // The importer is not published, so an update holds it at its version
     resolutions: { 'flattened-pins-importer': '1.0.0' },
     ...opts,
-    inputMap: { imports: { 'flattened-pins-importer': `${importer}index.js` }, scopes }
+    inputMap: {
+      imports: { 'flattened-pins-importer': `${importer}index.js`, ...imports },
+      scopes
+    }
   });
   generator.setVirtualSourceData(importer, {
     'package.json': JSON.stringify({
       name: 'flattened-pins-importer',
       version: '1.0.0',
-      exports: './index.js',
+      exports: { '.': './index.js', './other': './other.js' },
       dependencies: { 'date-fns': range }
     }),
+    'other.js': `import './other-dep.js';`,
+    'other-dep.js': 'export {};',
     'index.js': `import '${order[0]}';\nimport './later.js';`,
     'later.js': order
       .slice(1)
@@ -76,6 +81,53 @@ for (const inputPins of [true, false]) {
       );
       // Linking the output map again gives the same map
       assert.deepStrictEqual(await generate(opts, importerOpts, map.scopes, link), map);
+    }
+
+    // A retained pin that is not imported does not reach the output map
+    {
+      const map = await generate(
+        opts,
+        { order: imports(['addDays', 'subMonths']) },
+        {
+          [cdn]: {
+            ...prefixAndExact('addDays'),
+            'date-fns/differenceInDays': pinned('2.29.0', 'differenceInDays')
+          }
+        },
+        link
+      );
+      assertVersions(map, { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.28.0' }, '');
+      assert.ok(!JSON.stringify(map).includes('2.29.0'), JSON.stringify({ ...opts, map }));
+    }
+
+    // A retained pin comes before a top-level mapping of its specifier, as the
+    // mapping of a scope does, whatever the order of the imports
+    for (const order of [
+      ['subMonths', 'addDays'],
+      ['addDays', 'subMonths']
+    ]) {
+      const map = await generate(
+        opts,
+        {
+          order: imports(order),
+          imports: {
+            'date-fns': `${cdn}npm:date-fns@2.30.0/esm/index.js`,
+            'date-fns/addDays': pinned('2.28.0', 'addDays')
+          }
+        },
+        {
+          [cdn]: {
+            'date-fns/subMonths': pinned('2.29.0', 'subMonths'),
+            'date-fns/addDays': pinned('2.30.0', 'addDays')
+          }
+        },
+        link
+      );
+      assertVersions(
+        map,
+        { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.29.0' },
+        JSON.stringify({ ...opts, order })
+      );
     }
 
     // An import that no pin matches resolves through the lock, which is taken
@@ -165,6 +217,7 @@ for (const inputMapFallbacks of [true, 'semver-compatible']) {
       async generator => {
         await generator.update();
         await link(generator);
+        await generator.link('flattened-pins-importer/other');
       }
     ]) {
       const map = await generate(
@@ -201,6 +254,100 @@ for (const inputMapFallbacks of [true, 'semver-compatible']) {
     generator => generator.install()
   );
   assertVersions(map, { 'date-fns': '2.28.0', 'date-fns/addDays': '2.28.0' }, 'installed');
+}
+
+// An install replaces a retained pin that is out of the range of the importer,
+// which a link before it had kept
+{
+  const map = await generate(
+    {},
+    { range: '^2.29.0', order: imports(['addDays', 'subMonths']) },
+    {
+      [cdn]: {
+        'date-fns/': `${cdn}npm:date-fns@2.29.0/`,
+        'date-fns/addDays': pinned('2.28.0', 'addDays')
+      }
+    },
+    async generator => {
+      await link(generator);
+      assertVersions(
+        generator.getMap(),
+        { 'date-fns/addDays': '2.28.0', 'date-fns/subMonths': '2.29.0' },
+        'linked'
+      );
+      await generator.install();
+    }
+  );
+  assertVersions(
+    map,
+    { 'date-fns/addDays': '2.29.0', 'date-fns/subMonths': '2.29.0' },
+    'installed after the link'
+  );
+}
+
+// Only the pins in the range of the importer are split when the fallbacks are
+// to be semver compatible
+{
+  const map = await generate(
+    { inputMapFallbacks: 'semver-compatible' },
+    { range: '^2.29.0', order: imports(subpaths) },
+    {
+      [cdn]: {
+        'date-fns/': `${cdn}npm:date-fns@2.28.0/`,
+        'date-fns/addDays': pinned('2.29.0', 'addDays'),
+        'date-fns/subMonths': pinned('2.30.0', 'subMonths')
+      }
+    },
+    link
+  );
+  assertVersions(
+    map,
+    {
+      'date-fns/addDays': '2.29.0',
+      'date-fns/differenceInDays': '2.30.0',
+      'date-fns/subMonths': '2.30.0'
+    },
+    'semver compatible'
+  );
+}
+
+// A retained pin gives the version of its package, and resolves its export for
+// the environment of the generator as the lock does
+{
+  const generator = new Generator({
+    mapUrl: 'about:blank',
+    defaultProvider: 'jspm.io',
+    env: ['production', 'browser', 'module'],
+    resolutions: { 'flattened-pins-importer': '1.0.0' },
+    inputMap: {
+      imports: { 'flattened-pins-importer': `${importer}index.js` },
+      scopes: {
+        [cdn]: {
+          react: `${cdn}npm:react@18.2.0/dev.index.js`,
+          'react/jsx-runtime': `${cdn}npm:react@18.3.1/dev.jsx-runtime.js`
+        }
+      }
+    }
+  });
+  generator.setVirtualSourceData(importer, {
+    'package.json': JSON.stringify({
+      name: 'flattened-pins-importer',
+      version: '1.0.0',
+      exports: './index.js',
+      dependencies: { react: '^18.0.0' }
+    }),
+    'index.js': `import 'react';\nimport 'react/jsx-runtime';`
+  });
+  await link(generator);
+  const resolver = new ImportMap({ map: generator.getMap(), mapUrl: 'about:blank' });
+  assert.strictEqual(
+    resolver.resolve('react', `${importer}index.js`),
+    `${cdn}npm:react@18.2.0/index.js`
+  );
+  assert.strictEqual(
+    resolver.resolve('react/jsx-runtime', `${importer}index.js`),
+    `${cdn}npm:react@18.3.1/jsx-runtime.js`
+  );
 }
 
 // An install replaces the out of range lock of the importer's own scope by

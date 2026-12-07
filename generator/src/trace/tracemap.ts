@@ -772,7 +772,20 @@ export default class TraceMap {
   private mapUrlImport(map: ImportMap, specifier: string, parentUrl: string, resolved: string) {
     if (this.inputPins) return;
     const key = this.urlImportKey(specifier, parentUrl);
-    if (key && new URL(specifier, parentUrl).href !== resolved) map.set(key, resolved);
+    if (!key || new URL(specifier, parentUrl).href === resolved) return;
+    map.set(key, resolved, this.urlMappingScope(key, parentUrl, resolved)?.[1]);
+  }
+
+  // The scope of the input map, as its key and URL, that maps the URL for the
+  // parent, when the mapping does not hold for every importer. A scoped
+  // mapping is a statement about the importers in that scope only.
+  private urlMappingScope(
+    url: string,
+    parentUrl: string,
+    mapped: string
+  ): [string, string] | undefined {
+    if (this.inputMap.resolve(url, 'about:blank') === mapped) return;
+    return getScopeMatches(parentUrl, this.inputMap.scopes, this.inputMap.mapUrl)[0];
   }
 
   private async _extractMapAsync(
@@ -955,18 +968,21 @@ export default class TraceMap {
           `Found unexpected protocol ${resolvedUrl.protocol}${importedFrom(parentUrl)}`
         );
       const resolvedHref = resolvedUrl.href;
-      let finalized = await this.resolver.realPath(
+      const completed = await this.resolver.realPath(
         await this.resolver.finalizeResolve(resolvedHref, parentIsCjs, false, parentPkgUrl)
       );
+      let finalized = completed;
 
       // handle URL mappings
       const urlResolved = this.inputMap.resolve(finalized, parentUrl) as string;
+      let scope: string | undefined;
       // TODO: avoid this hack - perhaps solved by conditional maps
       if (
         urlResolved !== finalized &&
         !urlResolved.startsWith('node:') &&
         !urlResolved.startsWith('deno:')
       ) {
+        scope = this.urlMappingScope(finalized, parentUrl, urlResolved)?.[0];
         finalized = urlResolved;
       }
       if (finalized !== resolvedHref) {
@@ -979,9 +995,15 @@ export default class TraceMap {
           throw new JspmError(
             `Unable to map ${resolvedHref} to ${finalized} as an import map key ending in "/" must map to a URL ending in "/"${importedFrom(parentUrl)}.`
           );
-        // setting it again would only drop the resolution caches of the map
-        if (this.inputMap.imports[key] !== finalized) this.inputMap.set(key, finalized);
-        this.urlMapped = true;
+        // A URL that the resolver completed is mapped to where it resolves, in
+        // the scope of any mapping that then applied to it. A mapping of the URL
+        // itself is already in the map, and setting one again would only drop
+        // the resolution caches of the map.
+        if (completed !== resolvedHref) {
+          const mappings = scope ? this.inputMap.scopes[scope] : this.inputMap.imports;
+          if (mappings?.[key] !== finalized) this.inputMap.set(key, finalized, scope);
+          this.urlMapped = true;
+        }
         resolvedUrl = new URL(finalized);
       }
       this.log?.(

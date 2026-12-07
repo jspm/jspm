@@ -407,6 +407,9 @@ export class ImportMap implements IImportMap {
    * shared, since the shared scope would then override that import for every
    * other module under it.
    *
+   * A mapping of a URL is not shared either, since a module outside of its
+   * scope imports that URL itself.
+   *
    * In the case where the scope is on the same origin as the mapUrl, the grouped
    * scope is determined based on determining the common baseline over all local scopes
    *
@@ -504,6 +507,7 @@ export class ImportMap implements IImportMap {
         } else if (
           scopeBase &&
           !this.imports[name] &&
+          !isLocationKey(name) &&
           (!scopeBase[name] ||
             cachedResolve(scopeBase[name]) === cachedResolve(target))
         ) {
@@ -756,6 +760,18 @@ const scopeCandidateCache = new WeakMap<
   Record<string, Record<string, string>>,
   { keyCount: number; candidates: [string, string][] }
 >();
+
+// A key that is the URL of a module, rather than a specifier or a builtin
+// scheme. It is not shared with a wider scope by flattening, since a module
+// outside of its scope imports that URL itself.
+function isLocationKey(key: string) {
+  return (
+    key.startsWith("./") ||
+    key.startsWith("../") ||
+    key.startsWith("/") ||
+    /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(key)
+  );
+}
 
 export function getScopeMatches(
   parentUrl: string,

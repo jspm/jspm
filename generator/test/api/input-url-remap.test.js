@@ -57,3 +57,27 @@ for (const inputPins of [true, false]) {
   assert.deepStrictEqual(staticDeps.sort(), [`${site}app.js`, `${site}dep.js`, `${site}x.js`]);
   assert.deepStrictEqual(generator.getMap(), { imports: { [`${site}x`]: `${site}x.js` } });
 }
+
+// A URL mapping in a scope of the input map only applies to the importers in that scope
+for (const inputPins of [true, false]) {
+  const generator = new Generator({
+    env: ['production', 'browser'],
+    inputPins,
+    inputMap: { scopes: { [`${site}sub/`]: { [`${site}a.js`]: `${site}b.js` } } }
+  });
+  generator.setVirtualSourceData(site, {
+    ...files,
+    'app.js': `import './a.js'; import './sub/x.js';`,
+    'sub/x.js': `import '../a.js';`
+  });
+  const { staticDeps } = await generator.link(`${site}app.js`);
+  assert.deepStrictEqual(staticDeps.sort(), [
+    `${site}a.js`,
+    `${site}app.js`,
+    `${site}b.js`,
+    `${site}sub/x.js`
+  ]);
+  assert.deepStrictEqual(generator.getMap(), {
+    scopes: { [`${site}sub/`]: { [`${site}a.js`]: `${site}b.js` } }
+  });
+}

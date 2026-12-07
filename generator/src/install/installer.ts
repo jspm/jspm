@@ -3,7 +3,8 @@ import { Log } from '../common/log.js';
 import { registryProviders } from '../providers/index.js';
 import { Resolver } from '../trace/resolver.js';
 import {
-  getFlattenedResolution,
+  getFlattenedPins,
+  splitFlattenedPins,
   getResolution,
   InstalledResolution,
   LockResolutions,
@@ -112,14 +113,9 @@ export class Installer {
   private _pkgsByKey: Map<string, ExactPackage[]> | null = null;
   // Index of constraints by registry:name for fast lookup
   private _constraintsByKey: Map<string, PackageConstraint[]> | null = null;
-  // Whether the operation under way is a freeze one. Its trace and the map
-  // extraction after it then resolve the pins of a flattened scope as the
-  // import map does, each subpath by its own longest matching pin. The
-  // extraction after any other operation replays the locks it made.
-  freeze = false;
-  // The scope locks made by the installs of freeze operations, as opposed to
-  // those of the input map and of the other operations
-  private installed = new WeakSet<InstalledResolution>();
+  // Keeps the pin of a specifier that the lock of its scope cannot hold as a
+  // custom mapping of the scope
+  retainPin: ((scope: `${string}/`, specifier: string, target: string) => void) | undefined;
 
   constructor(
     baseUrl: `${string}/`,
@@ -401,7 +397,6 @@ export class Installer {
    * @param {string} pkgName The package specifier being installed.
    * @param {InstallMode} mode Specifies how to interact with existing installs.
    * @param {`${string}/` | null} pkgScope URL of the package scope in which this install is occurring, null if it's a top-level install.
-   * @param {`./${string}` | '.'} traceSubpath
    * @param {string} parentUrl URL of the parent for this install.
    * @returns {Promise<string | InstalledResolution>}
    */
@@ -409,7 +404,6 @@ export class Installer {
     pkgName: string,
     mode: InstallMode,
     pkgScope: `${string}/` | null = null,
-    traceSubpath: `./${string}` | '.',
     parentUrl: string
   ): Promise<InstalledResolution> {
     this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
@@ -476,18 +470,6 @@ export class Installer {
           (pjsonTarget as InstallTarget).pkgTarget
         )))
     ) {
-      // A lock that an install of a freeze operation made for the scope does
-      // not take over a subpath whose flattened pin is split from the other
-      // pins of the package
-      if (this.freeze && this.installed.has(existingResolution)) {
-        const flattened = await this.getFlattened(
-          pkgName,
-          versionScope!,
-          traceSubpath,
-          pjsonTarget
-        );
-        if (flattened?.split) return flattened.resolution;
-      }
       this.log?.(
         'installer/install',
         `existing lock for ${pkgName} from ${parentUrl} in scope ${pkgScope} is ${JSON.stringify(
@@ -498,40 +480,29 @@ export class Installer {
     }
 
     // Pick up resolutions from flattened scopes like 'https://ga.jspm.io/"
-    // for secondary installs, if they're in range for the current pjson, or
-    // if we're in a freeze install:
-    if (!isTopLevel && this.opts.inputMapFallbacks !== false) {
-      const semverCompatible = this.opts.inputMapFallbacks === 'semver-compatible';
-      const flattened = await getFlattenedResolution(
-        this.installs,
-        pkgName,
-        versionScope!,
-        traceSubpath,
-        semverCompatible,
-        semverCompatible && pjsonTarget
-          ? async (installUrl: string) =>
-              this.inRange(installUrl, (pjsonTarget as InstallTarget).pkgTarget)
-          : null,
-        this.freeze
-      );
-
-      if (
-        !useLatestPjsonTarget &&
-        flattened &&
-        ((mode === 'freeze' && !semverCompatible) ||
-          (pjsonTarget &&
-            (await this.inRange(flattened.resolution.installUrl, pjsonTarget.pkgTarget))))
-      ) {
-        // The one lock of the scope cannot hold pins of the package for more
-        // than one version, where a freeze operation leaves each subpath to
-        // resolve through its own pin
-        if (!this.freeze || !flattened.split)
-          this.newInstalls = this.setResolution(
-            pkgName,
-            flattened.resolution.installUrl,
-            versionScope
-          );
-        return flattened.resolution;
+    // for secondary installs. A freeze install trusts every pin of the package,
+    // and any other those in range for the current pjson. The pins can be for
+    // more than one version, so they are split into the one lock of the scope
+    // and the custom mappings of the pins that lock cannot hold. The lock then
+    // stands for the pins in every later install of the scope.
+    if (!isTopLevel && !useLatestPjsonTarget && this.opts.inputMapFallbacks !== false) {
+      const pins = getFlattenedPins(this.installs, pkgName, versionScope!);
+      let trusted: typeof pins = null;
+      if (pins && mode === 'freeze' && this.opts.inputMapFallbacks !== 'semver-compatible') {
+        trusted = pins;
+      } else if (pins && pjsonTarget) {
+        trusted = [];
+        for (const pin of pins) {
+          if (await this.inRange(pin.resolution.installUrl, pjsonTarget.pkgTarget))
+            trusted.push(pin);
+        }
+      }
+      if (trusted?.length) {
+        const { lock, retained } = splitFlattenedPins(trusted);
+        this.newInstalls = this.setResolution(pkgName, lock.resolution.installUrl, versionScope);
+        for (const pin of retained)
+          this.retainPin?.(versionScope!, pkgName + pin.export.slice(1), pin.target);
+        return lock.resolution;
       }
     }
 
@@ -567,37 +538,6 @@ export class Installer {
       parentUrl
     );
     return { installUrl };
-  }
-
-  // The flattened pin of a subpath in a freeze operation
-  private async getFlattened(
-    pkgName: string,
-    pkgScope: `${string}/`,
-    subpath: `./${string}` | '.',
-    pjsonTarget: InstallTarget | '' | false | undefined
-  ) {
-    if (this.opts.inputMapFallbacks === false) return null;
-    let hasFlattened = false;
-    for (const _ in this.installs.flattened) hasFlattened = true;
-    if (!hasFlattened) return null;
-    const semverCompatible = this.opts.inputMapFallbacks === 'semver-compatible';
-    const flattened = await getFlattenedResolution(
-      this.installs,
-      pkgName,
-      pkgScope,
-      subpath,
-      semverCompatible,
-      semverCompatible && pjsonTarget
-        ? async (installUrl: string) => this.inRange(installUrl, pjsonTarget.pkgTarget)
-        : null,
-      true
-    );
-    return flattened &&
-      (!semverCompatible ||
-        (pjsonTarget &&
-          (await this.inRange(flattened.resolution.installUrl, pjsonTarget.pkgTarget))))
-      ? flattened
-      : null;
   }
 
   // Cached set of package URLs - built once then maintained incrementally
@@ -642,14 +582,10 @@ export class Installer {
     } else {
       this.installs.secondary[pkgScope] = this.installs.secondary[pkgScope] || {};
       const existing = this.installs.secondary[pkgScope][name];
-      if (existing && !this.freeze) this.installed.delete(existing);
       if (existing && existing.installUrl === installUrl) {
         changed = false;
       } else {
-        const lock = (this.installs.secondary[pkgScope][name] = { installUrl });
-        // The lock replacing a lock of the input map stands in for it, so that
-        // it still comes before the flattened pins
-        if (this.freeze && (!existing || this.installed.has(existing))) this.installed.add(lock);
+        this.installs.secondary[pkgScope][name] = { installUrl };
         changed = true;
       }
     }

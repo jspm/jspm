@@ -3,9 +3,9 @@ import { ImportMap } from '@jspm/import-map';
 import assert from 'assert';
 
 // A flattened scope can pin the subpaths of a package at more than one version.
-// The one lock of an importing package cannot hold those, so a freeze operation
-// resolves each of its subpath imports through its own pin, whatever their
-// order. Installs and updates keep one lock for the importer.
+// The one lock of an importing package cannot hold those, so its pins are split
+// into that lock and the custom mappings of the pins of the other versions,
+// whatever the order of its imports. An update takes those mappings along.
 
 const cdn = 'https://ga.jspm.io/';
 const importer = `${cdn}npm:flattened-pins-importer@1.0.0/`;
@@ -78,9 +78,8 @@ for (const inputPins of [true, false]) {
       assert.deepStrictEqual(await generate(opts, importerOpts, map.scopes, link), map);
     }
 
-    // An import that no pin matches takes an install of its own in any
-    // position, and its lock for the importer does not take over the pinned
-    // imports, nor do their pins lock it
+    // An import that no pin matches resolves through the lock, which is taken
+    // from the pin of the most specific subpath, in any position
     for (const order of [
       ['differenceInDays', 'addDays', 'subMonths'],
       ['addDays', 'differenceInDays', 'subMonths'],
@@ -88,33 +87,63 @@ for (const inputPins of [true, false]) {
       ['addDays', 'subMonths', 'differenceInDays']
     ]) {
       const importerOpts = { order: imports(order) };
+      const scopes = {
+        [cdn]: {
+          'date-fns/addDays': pinned('2.30.0', 'addDays'),
+          'date-fns/subMonths': pinned('2.28.0', 'subMonths')
+        }
+      };
+      const versions = {
+        'date-fns/addDays': '2.30.0',
+        'date-fns/differenceInDays': '2.28.0',
+        'date-fns/subMonths': '2.28.0'
+      };
+      const message = JSON.stringify({ ...opts, order });
+      const map = await generate(opts, importerOpts, scopes, link);
+      assertVersions(map, versions, message);
+      assert.deepStrictEqual(await generate(opts, importerOpts, map.scopes, link), map);
+
+      // An install keeps the pins in the range of the importer, and the split
+      // holds over the operations that follow on the same generator
+      const installed = await generate(opts, importerOpts, scopes, async generator => {
+        await generator.install('flattened-pins-importer');
+        assertVersions(generator.getMap(), versions, `installed ${message}`);
+        await link(generator);
+        assertVersions(generator.getMap(), versions, `linked after the install ${message}`);
+        await generator.install('flattened-pins-importer');
+      });
+      assertVersions(installed, versions, `installed after the link ${message}`);
+    }
+
+    // The lock of a pin holds an import that no pin matches in any position,
+    // over another version of the package in the map
+    for (const order of [
+      ['addDays', 'differenceInDays'],
+      ['differenceInDays', 'addDays']
+    ]) {
       const map = await generate(
         opts,
-        importerOpts,
+        { order: imports(order) },
         {
           [cdn]: {
-            'date-fns/addDays': pinned('2.30.0', 'addDays'),
-            'date-fns/subMonths': pinned('2.28.0', 'subMonths')
+            'date-fns/addDays': pinned('2.28.0', 'addDays'),
+            'date-fns-latest/': `${cdn}npm:date-fns@2.30.0/`
           }
         },
         link
       );
       assertVersions(
         map,
-        {
-          'date-fns/addDays': '2.30.0',
-          'date-fns/differenceInDays': '2.30.0',
-          'date-fns/subMonths': '2.28.0'
-        },
+        { 'date-fns/addDays': '2.28.0', 'date-fns/differenceInDays': '2.28.0' },
         JSON.stringify({ ...opts, order })
       );
-      assert.deepStrictEqual(await generate(opts, importerOpts, map.scopes, link), map);
     }
   }
 }
 
 // An update takes the importer to the latest version of its range, over its
-// split pins, also when it follows a link on the same generator
+// split pins, also when it follows a link on the same generator, and a link
+// after it keeps the update
 for (const inputMapFallbacks of [true, 'semver-compatible']) {
   for (const exact of subpaths) {
     for (const update of [
@@ -132,6 +161,10 @@ for (const inputMapFallbacks of [true, 'semver-compatible']) {
           'after the link'
         );
         await generator.update();
+      },
+      async generator => {
+        await generator.update();
+        await link(generator);
       }
     ]) {
       const map = await generate(
@@ -171,7 +204,7 @@ for (const inputMapFallbacks of [true, 'semver-compatible']) {
 }
 
 // An install replaces the out of range lock of the importer's own scope by
-// the first in range pin for all of its imports, as a fixed point
+// its in range pins, as a fixed point
 for (const own of [pinned('2.28.0', 'addDays'), `${cdn}npm:date-fns@1.30.1/add_days/index.js`]) {
   const importerOpts = { range: '^2.29.0', order: imports(['addDays', 'differenceInDays']) };
   const install = generator => generator.install();
@@ -189,7 +222,7 @@ for (const own of [pinned('2.28.0', 'addDays'), `${cdn}npm:date-fns@1.30.1/add_d
   );
   assertVersions(
     map,
-    { 'date-fns/addDays': '2.29.0', 'date-fns/differenceInDays': '2.29.0' },
+    { 'date-fns/addDays': '2.29.0', 'date-fns/differenceInDays': '2.30.0' },
     `installed over ${own}`
   );
   assert.deepStrictEqual(await generate({}, importerOpts, map.scopes, install), map);

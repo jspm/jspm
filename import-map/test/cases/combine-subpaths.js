@@ -199,3 +199,34 @@ const map = {
     }
   });
 }
+
+// Mappings into different targets are not combined, where the targets have
+// the same length
+{
+  const scopes = {
+    'https://cdn.example/': {
+      'pkg/esm/a/index.js': 'https://cdn.example/pkg@2.30.0/esm/a/index.js',
+      'pkg/esm/b/index.js': 'https://cdn.example/pkg@2.28.0/esm/b/index.js'
+    }
+  };
+  const importMap = new ImportMap({ map: { scopes } });
+
+  importMap.combineSubpaths();
+
+  deepStrictEqual(importMap.toJSON(), { scopes });
+}
+
+// A mapping is not taken to be covered by a prefix mapping into another target
+{
+  const scopes = {
+    'https://cdn.example/': {
+      'pkg/': 'https://cdn.example/pkg@2.28.0/',
+      'pkg/esm/a/index.js': 'https://cdn.example/pkg@2.29.0/esm/a/index.js'
+    }
+  };
+  const importMap = new ImportMap({ map: { scopes } });
+
+  importMap.combineSubpaths();
+
+  deepStrictEqual(importMap.toJSON(), { scopes });
+}

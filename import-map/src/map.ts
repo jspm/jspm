@@ -315,14 +315,18 @@ export class ImportMap implements IImportMap {
               )) ||
             undefined;
         }
-        if (
-          mapMatch &&
-          impt.slice(mapMatch.length) ===
-            resolve(target, this.mapUrl, this.rootUrl).slice(
-              resolve(outMappings[mapMatch], this.mapUrl, this.rootUrl).length
-            )
-        ) {
-          continue;
+        if (mapMatch) {
+          const resolved = resolve(target, this.mapUrl, this.rootUrl);
+          const matchTarget = resolve(
+            outMappings[mapMatch],
+            this.mapUrl,
+            this.rootUrl
+          );
+          if (
+            resolved.startsWith(matchTarget) &&
+            impt.slice(mapMatch.length) === resolved.slice(matchTarget.length)
+          )
+            continue;
         }
 
         let newbase = false;
@@ -360,12 +364,12 @@ export class ImportMap implements IImportMap {
                   base
                 );
             }
+            if (!matches) continue;
+            const resolved = resolve(target, this.mapUrl, this.rootUrl);
+            const resolvedBase = resolve(baseTarget, this.mapUrl, this.rootUrl);
             if (
-              matches &&
-              impt.slice(base.length) ===
-                resolve(target, this.mapUrl, this.rootUrl).slice(
-                  resolve(baseTarget, this.mapUrl, this.rootUrl).length
-                )
+              resolved.startsWith(resolvedBase) &&
+              impt.slice(base.length) === resolved.slice(resolvedBase.length)
             ) {
               newbase = true;
               delete outMappings[impt];

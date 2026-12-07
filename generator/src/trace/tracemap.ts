@@ -303,12 +303,8 @@ export default class TraceMap {
     seen.add(seenKey);
 
     if (this.unresolved.size) {
-      const key = this.urlImportKey(specifier, parentUrl);
-      const decision = this.unresolved.get(key ?? seenKey);
-      // a mapping of the URL for this importer comes before the decision of the URL
-      const mapped = key && this.urlMapped && this.inputMap.resolve(key, parentUrl) !== key;
-      if (decision && !mapped)
-        return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
+      const decision = this.unresolved.get(this.decisionKey(specifier, parentUrl, seenKey).key);
+      if (decision) return this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
     }
 
     this.log?.(
@@ -395,10 +391,8 @@ export default class TraceMap {
     const { onUnresolved } = this.opts;
     if (!onUnresolved || !opts.traced) throw error;
 
-    // A URL import is decided by its URL, for all of its importers, as its
-    // replacement is the mapping of that URL
-    const key = this.urlImportKey(specifier, parentUrl);
-    let decision = this.unresolved.get(key ?? seenKey);
+    const { key, url, scope } = this.decisionKey(specifier, parentUrl, seenKey);
+    let decision = this.unresolved.get(key);
     if (decision) {
       // the failure of the replacement itself rejects
       if ((await decision) === resolved) throw error;
@@ -416,24 +410,45 @@ export default class TraceMap {
       }
       if (result === true) return true;
       if (typeof result !== 'string' || !result) throw error;
-      const url = new URL(result, this.mapUrl).href;
-      if (key?.endsWith('/') && !url.endsWith('/'))
+      const replacement = new URL(result, this.mapUrl).href;
+      if (url?.endsWith('/') && !replacement.endsWith('/'))
         throw new JspmError(
-          `Unable to map ${key} to ${url} as an import map key ending in "/" must map to a URL ending in "/"${importedFrom(parentUrl)}.`
+          `Unable to map ${url} to ${replacement} as an import map key ending in "/" must map to a URL ending in "/"${importedFrom(parentUrl)}.`
         );
-      return url;
+      return replacement;
     })();
-    this.unresolved.set(key ?? seenKey, decision);
+    this.unresolved.set(key, decision);
     const visited = await this._visitDecided(specifier, opts, parentUrl, seen, seenKey, decision);
 
     // Once its replacement has traced, a URL import is mapped to it by its URL,
-    // as any URL mapping
+    // as any URL mapping, in the scope of the mapping that it replaces
     const replacement = await decision;
-    if (key && replacement !== true) {
-      this.inputMap.set(key, replacement);
+    if (url && replacement !== true) {
+      this.inputMap.set(url, replacement, scope);
       this.urlMapped = true;
     }
     return visited;
+  }
+
+  /**
+   * An import is decided by onUnresolved once. A URL import is decided by its
+   * URL, for all of its importers, as its replacement is the mapping of that
+   * URL. Where a scope of the input map maps the URL for the importer, it is
+   * the mapping that is decided, for the importers in that scope.
+   */
+  private decisionKey(
+    specifier: string,
+    parentUrl: string,
+    seenKey: string
+  ): { key: string; url?: string; scope?: string } {
+    const url = this.urlImportKey(specifier, parentUrl);
+    if (!url) return { key: seenKey };
+    if (this.urlMapped) {
+      const mapped = this.inputMap.resolve(url, parentUrl) as string;
+      const scope = mapped !== url && this.urlMappingScope(url, parentUrl, mapped);
+      if (scope) return { key: `${scope[1]}##${url}`, url, scope: scope[0] };
+    }
+    return { key: url, url };
   }
 
   private async _visitDecided(

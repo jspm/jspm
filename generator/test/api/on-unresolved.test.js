@@ -336,3 +336,47 @@ for (const inputPins of [true, false]) {
     }
   }
 }
+
+// A mapping whose target fails is decided for that mapping, in its scope,
+// and not for the importers that the URL itself resolves for
+for (const inputPins of [true, false]) {
+  for (const decision of [true, './empty.js']) {
+    const { generator, calls } = createGenerator(() => decision, {
+      mapUrl: site,
+      inputPins,
+      flattenScopes: false,
+      inputMap: { scopes: { './sub/': { './a.js': './v-missing.js' } } }
+    });
+    generator.setVirtualSourceData(site, {
+      'package.json': '{}',
+      'app.js': `import './a.js'; import './sub/in.js';`,
+      'sub/in.js': `import '../a.js'; import './in2.js';`,
+      'sub/in2.js': `import '../a.js';`,
+      'a.js': 'export default "a";',
+      'empty.js': 'export default {};'
+    });
+    const { staticDeps } = await generator.link(`${site}app.js`);
+    const replaced = decision !== true;
+    assert.strictEqual(calls.length, 1, `${inputPins} ${decision}`);
+    assert.deepStrictEqual(
+      staticDeps.sort(),
+      [
+        `${site}a.js`,
+        `${site}app.js`,
+        ...(replaced ? [`${site}empty.js`] : []),
+        `${site}sub/in.js`,
+        `${site}sub/in2.js`
+      ],
+      `${inputPins} ${decision}`
+    );
+    assert.deepStrictEqual(
+      generator.getMap(),
+      replaced
+        ? { scopes: { './sub/': { './a.js': './empty.js' } } }
+        : inputPins
+          ? { scopes: { './sub/': { './a.js': './v-missing.js' } } }
+          : {},
+      `${inputPins} ${decision}`
+    );
+  }
+}

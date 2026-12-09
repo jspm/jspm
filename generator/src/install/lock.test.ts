@@ -157,8 +157,9 @@ const r = g.traceMap.resolver;
 }
 
 {
-  /* the pins of a flattened scope are split into the lock of the package and
-     the pins of the other versions, which that lock cannot hold */
+  /* the pins of a flattened scope are split into the lock of the package,
+     which only the pin of the package itself gives, and the retained pins of
+     its subpaths */
   const cdn = 'https://ga.jspm.io/';
   const pins = async (scope: Record<string, string>) => {
     const g = new Generator({ mapUrl: rootUrl.href, inputMap: { scopes: { [cdn]: scope } } });
@@ -171,7 +172,7 @@ const r = g.traceMap.resolver;
   };
   const split = async (scope: Record<string, string>) => {
     const { lock, retained } = splitFlattenedPins(await pins(scope));
-    return { lock: lock.export, retained: retained.map((pin: any) => pin.export).sort() };
+    return { lock: lock?.export, retained: retained.map((pin: any) => pin.export).sort() };
   };
   const subpaths = {
     'date-fns/esm/': `${cdn}npm:date-fns@2.29.0/esm/`,
@@ -179,7 +180,7 @@ const r = g.traceMap.resolver;
     'date-fns/addDays': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`
   };
 
-  // the package itself, then its whole subpath space, then its most specific subpath
+  // the pin of the package itself is the lock, over the pins of other versions
   deepStrictEqual(
     await split({
       ...subpaths,
@@ -188,42 +189,33 @@ const r = g.traceMap.resolver;
     }),
     { lock: '.', retained: ['./', './addDays', './differenceInDays', './esm/'] }
   );
+
+  // a pin of a subpath, or of the subpaths of the package, does not lock the
+  // package: without a pin of the package itself every pin is retained
   deepStrictEqual(await split({ ...subpaths, 'date-fns/': `${cdn}npm:date-fns@2.28.0/` }), {
-    lock: './',
-    retained: ['./differenceInDays', './esm/']
+    lock: undefined,
+    retained: ['./', './addDays', './differenceInDays', './esm/']
   });
   deepStrictEqual(await split(subpaths), {
-    lock: './differenceInDays',
-    retained: ['./addDays', './esm/']
+    lock: undefined,
+    retained: ['./addDays', './differenceInDays', './esm/']
   });
-
-  // then the first in pin order
   deepStrictEqual(
-    await split({
-      'date-fns/subDays': `${cdn}npm:date-fns@2.29.0/esm/subDays/index.js`,
-      'date-fns/addDays': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`
-    }),
-    { lock: './subDays', retained: ['./addDays'] }
+    await split({ 'date-fns/addDays': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js` }),
+    { lock: undefined, retained: ['./addDays'] }
   );
 
-  // a pin of the locked version under a retained prefix pin is retained with it
+  // a pin of the locked version is held by the lock, unless it is under a
+  // retained prefix pin
   deepStrictEqual(
     await split({
-      'date-fns/': `${cdn}npm:date-fns@2.28.0/`,
+      'date-fns': `${cdn}npm:date-fns@2.28.0/esm/index.js`,
+      'date-fns/addDays': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`,
       'date-fns/esm/': `${cdn}npm:date-fns@2.29.0/esm/`,
-      'date-fns/esm/addDays/index.js': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`
-    }),
-    { lock: './', retained: ['./esm/', './esm/addDays/index.js'] }
-  );
-
-  // pins of one version are all held by the lock, whatever the other packages of the scope
-  deepStrictEqual(
-    await split({
-      'date-fns/': `${cdn}npm:date-fns@2.30.0/`,
-      'date-fns/differenceInDays': `${cdn}npm:date-fns@2.30.0/esm/differenceInDays/index.js`,
+      'date-fns/esm/addDays/index.js': `${cdn}npm:date-fns@2.28.0/esm/addDays/index.js`,
       lodash: `${cdn}npm:lodash@4.17.21/lodash.js`
     }),
-    { lock: './', retained: [] }
+    { lock: '.', retained: ['./esm/', './esm/addDays/index.js'] }
   );
 
   // a subpath takes its exact pin, then its longest prefix pin

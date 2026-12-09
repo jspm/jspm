@@ -124,25 +124,25 @@ export function matchFlattenedPin(
 }
 
 /**
- * A scope locks one version per package, where the pins of a flattened scope
- * can be for more than one. The lock is taken from the pin of the package
- * itself, then of its whole subpath space, then of its most specific subpath,
- * then from the first in pin order. The pins that lock cannot hold are
- * retained, to stand with it for their own subpaths, along with those of the
- * locked version under a retained prefix pin, which would otherwise take them
- * over.
+ * A pin of a flattened scope speaks for the specifiers it matches, where the
+ * lock of a scope speaks for the whole package. So only the pin of the package
+ * itself gives the lock, and a pin of a subpath or of the subpaths of the
+ * package is retained, to stand for the subpaths that it pins. Without a pin
+ * of the package itself, its lock is left to the install of an import that no
+ * pin matches. A pin of the locked version is held by the lock, unless it is
+ * under a retained prefix pin that would otherwise take it over.
  */
 export function splitFlattenedPins(pins: FlatInstalledResolution[]): {
-  lock: FlatInstalledResolution;
+  lock: FlatInstalledResolution | null;
   retained: FlatInstalledResolution[];
 } {
-  const rank = (pin: FlatInstalledResolution) =>
-    pin.export === '.' ? 0 : pin.export === './' ? 1 : 2;
-  const [lock] = [...pins].sort((a, b) => rank(a) - rank(b) || b.export.length - a.export.length);
+  const lock = pins.find(pin => pin.export === '.') ?? null;
+  if (!lock) return { lock, retained: pins };
   const { installUrl } = lock.resolution;
   const retained = pins.filter(pin => pin.resolution.installUrl !== installUrl);
   for (const pin of pins) {
     if (
+      pin !== lock &&
       pin.resolution.installUrl === installUrl &&
       retained.some(
         prefix =>

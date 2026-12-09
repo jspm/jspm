@@ -496,35 +496,58 @@ export class Installer {
 
     // Pick up resolutions from flattened scopes like 'https://ga.jspm.io/"
     // for secondary installs. A freeze install trusts every pin of the package,
-    // and any other those in range for the current pjson. The pins can be for
-    // more than one version, so they are split into the one lock of the scope
-    // and the pins that lock cannot hold, which are retained to stand with it.
-    // The lock and its retained pins then stand for the pins of the flattened
-    // scope in every later install of the scope.
+    // and any other those in range for the current pjson. A pin speaks for the
+    // specifiers it matches, so the pins are split into the lock of the scope,
+    // which only the pin of the package itself gives, and the retained pins of
+    // its subpaths. They then stand for the pins of the flattened scope in
+    // every later install of the scope. An import that none of them matches
+    // is installed as it is without the pins, which leaves them in place.
+    const retainedKey = `${versionScope}\n${pkgName}`;
+    let split = false;
     if (!isTopLevel && !useLatestPjsonTarget && this.opts.inputMapFallbacks !== false) {
-      const pins = getFlattenedPins(this.installs, pkgName, versionScope!);
-      if (pins) {
-        let trusted = [...new Set(pins.map(pin => pin.resolution.installUrl))];
-        if (mode !== 'freeze' || this.opts.inputMapFallbacks === 'semver-compatible') {
-          const inRange = await Promise.all(
-            trusted.map(
-              async installUrl =>
-                !!pjsonTarget && (await this.inRange(installUrl, pjsonTarget.pkgTarget))
-            )
-          );
-          trusted = trusted.filter((_, i) => inRange[i]);
-        }
-        if (trusted.length) {
-          const { lock, retained } = this.splitPins(pins, trusted);
-          this.newInstalls = this.setResolution(pkgName, lock.resolution.installUrl, versionScope);
-          this.retainedPins.set(`${versionScope}\n${pkgName}`, retained);
-          return (matchFlattenedPin(retained, traceSubpath) ?? lock).resolution;
+      if (!existingResolution && this.retainedPins.has(retainedKey)) {
+        split = true;
+        const retained = await this.retainedPin(
+          pkgName,
+          versionScope!,
+          traceSubpath,
+          mode,
+          pjsonTarget
+        );
+        if (retained) return retained;
+      } else {
+        const pins = getFlattenedPins(this.installs, pkgName, versionScope!);
+        if (pins) {
+          let trusted = [...new Set(pins.map(pin => pin.resolution.installUrl))];
+          if (mode !== 'freeze' || this.opts.inputMapFallbacks === 'semver-compatible') {
+            const inRange = await Promise.all(
+              trusted.map(
+                async installUrl =>
+                  !!pjsonTarget && (await this.inRange(installUrl, pjsonTarget.pkgTarget))
+              )
+            );
+            trusted = trusted.filter((_, i) => inRange[i]);
+          }
+          if (trusted.length) {
+            split = true;
+            const { lock, retained } = this.splitPins(pins, trusted);
+            if (lock)
+              this.newInstalls = this.setResolution(
+                pkgName,
+                lock.resolution.installUrl,
+                versionScope
+              );
+            this.retainedPins.set(retainedKey, retained);
+            const pin = matchFlattenedPin(retained, traceSubpath) ?? lock;
+            if (pin) return pin.resolution;
+          }
         }
       }
     }
 
-    // An install that decides the lock anew decides for its retained pins too
-    if (!isTopLevel) this.retainedPins.delete(`${versionScope}\n${pkgName}`);
+    // An install that decides the lock anew without the pins decides for its
+    // retained pins too
+    if (!isTopLevel && !split) this.retainedPins.delete(retainedKey);
 
     // Use the pjson target if it exists:
     if (pjsonTarget) {
@@ -674,8 +697,6 @@ export class Installer {
       if (existing && existing.installUrl === installUrl) {
         changed = false;
       } else {
-        // A lock that moves takes its retained pins with it
-        if (existing) this.retainedPins.delete(`${pkgScope}\n${name}`);
         this.installs.secondary[pkgScope][name] = { installUrl };
         changed = true;
       }
@@ -851,7 +872,7 @@ export class Installer {
     for (const { alias, pkgScope } of installed) {
       const resolution = getResolution(this.installs, alias, pkgScope);
       if (!resolution) continue;
-      this.newInstalls = this.setResolution(alias, pkgUrl, pkgScope);
+      this.moveLock(alias, pkgUrl, pkgScope);
     }
 
     return true;
@@ -868,8 +889,14 @@ export class Installer {
       const resolution = getResolution(this.installs, alias, pkgScope);
       if (!resolution) continue;
       if (!range.has(pkgVersion, true)) continue;
-      this.newInstalls = this.setResolution(alias, pkgUrl, pkgScope);
+      this.moveLock(alias, pkgUrl, pkgScope);
     }
+  }
+
+  // A lock that another install moves takes its retained pins with it
+  private moveLock(alias: string, pkgUrl: `${string}/`, pkgScope: `${string}/` | null) {
+    this.newInstalls = this.setResolution(alias, pkgUrl, pkgScope);
+    if (this.newInstalls && pkgScope) this.retainedPins.delete(`${pkgScope}\n${alias}`);
   }
 }
 

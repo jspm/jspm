@@ -3,10 +3,11 @@ import { ImportMap } from '@jspm/import-map';
 import assert from 'assert';
 
 // A flattened scope can pin the subpaths of a package at more than one version.
-// The one lock of an importing package cannot hold those, so its pins are split
-// into that lock and the pins of the other versions, which are retained to
-// stand with the lock for their own subpaths, whatever the order of its
-// imports. An update takes the retained pins along.
+// A pin speaks for the specifiers it matches, where the one lock of an
+// importing package speaks for the whole package. So the pins are split into
+// that lock, which only the pin of the package itself gives, and the retained
+// pins of its subpaths, which stand for their own subpaths, whatever the order
+// of the imports. An update takes the retained pins along.
 
 const cdn = 'https://ga.jspm.io/';
 const importer = `${cdn}npm:flattened-pins-importer@1.0.0/`;
@@ -145,7 +146,7 @@ for (const inputPins of [true, false]) {
       );
       assertVersions(
         locked,
-        { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.30.0' },
+        { 'date-fns/addDays': '2.30.0', 'date-fns/subMonths': '2.29.0' },
         JSON.stringify({ ...opts, order })
       );
     }
@@ -174,8 +175,37 @@ for (const inputPins of [true, false]) {
       );
     }
 
-    // An import that no pin matches resolves through the lock, which is taken
-    // from the pin of the most specific subpath, in any position
+    // A pin speaks only for the specifiers it matches, so a pin of a subpath or
+    // of the subpaths of a package does not lock the package itself. Its import
+    // resolves as it does without the pin, here to the top-level lock, in
+    // either order of the imports, for a link and for an install
+    for (const pins of [
+      { 'date-fns/addDays': pinned('2.30.0', 'addDays') },
+      { 'date-fns/': `${cdn}npm:date-fns@2.30.0/` }
+    ]) {
+      for (const order of [
+        ['date-fns', 'date-fns/addDays'],
+        ['date-fns/addDays', 'date-fns']
+      ]) {
+        for (const run of [link, generator => generator.install('flattened-pins-importer')]) {
+          const map = await generate(
+            opts,
+            { order, imports: { 'date-fns': `${cdn}npm:date-fns@2.29.0/esm/index.js` } },
+            { [cdn]: pins },
+            run
+          );
+          assertVersions(
+            map,
+            { 'date-fns': '2.29.0', 'date-fns/addDays': '2.30.0' },
+            JSON.stringify({ ...opts, pins, order, run: run === link ? 'link' : 'install' })
+          );
+        }
+      }
+    }
+
+    // An import that no pin matches takes an install of its own by the range
+    // of the importer, here the highest version of the map in it, in any
+    // position, and its lock does not take over the pinned imports
     for (const order of [
       ['differenceInDays', 'addDays', 'subMonths'],
       ['addDays', 'differenceInDays', 'subMonths'],
@@ -191,7 +221,7 @@ for (const inputPins of [true, false]) {
       };
       const versions = {
         'date-fns/addDays': '2.30.0',
-        'date-fns/differenceInDays': '2.28.0',
+        'date-fns/differenceInDays': '2.30.0',
         'date-fns/subMonths': '2.28.0'
       };
       const message = JSON.stringify({ ...opts, order });
@@ -211,8 +241,8 @@ for (const inputPins of [true, false]) {
       assertVersions(installed, versions, `installed after the link ${message}`);
     }
 
-    // The lock of a pin holds an import that no pin matches in any position,
-    // over another version of the package in the map
+    // The pin of a subpath does not lock an import that no pin matches, nor
+    // does that import's lock take over the pinned subpath, in either order
     for (const order of [
       ['addDays', 'differenceInDays'],
       ['differenceInDays', 'addDays']
@@ -230,7 +260,7 @@ for (const inputPins of [true, false]) {
       );
       assertVersions(
         map,
-        { 'date-fns/addDays': '2.28.0', 'date-fns/differenceInDays': '2.28.0' },
+        { 'date-fns/addDays': '2.28.0', 'date-fns/differenceInDays': '2.30.0' },
         JSON.stringify({ ...opts, order })
       );
     }

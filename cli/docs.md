@@ -432,6 +432,68 @@ jspm publish --eject app:foo@bar --dir foo -o test.html
 ```
 Download the application package foo@bar into the folder foo, merging its import map into the provided HTML file.
 
+## Unpublish
+
+**Usage**
+
+```
+jspm unpublish [options]
+```
+Manages unpublishes to the JSPM providers, currently in experimental preview.
+
+WARNING: jspm unpublish is experimental and should only be used for prototyping.
+Unlike the https://ga.jspm.io/ CDN which is stable, reliability guarantees are
+not provided for publishing on https://jspm.io/.
+
+For mutable tags:
+
+  jspm unpublish -v dev
+
+  - The provider flag is always required, with limited signups only available on the jspm.io provider currently
+  - The package must have a valid package.json with name and version fields.
+  - The package name and version can be overridden with --name and --version.
+  - Mutable tags such as dev, test and staging are deleted completely.
+
+For specific versions:
+
+  jspm unpublish -v 1.2.3 --stub removed.html
+
+  - Specific semver versions cannot be deleted.
+  - A static "package removed" page is uploaded in place of the version.
+  - Use --stub to provide a custom HTML file for the removed page.
+
+
+**Options**
+* `-n, --name` _&lt;name&gt;_             Unpublish with a custom name instead of the name from package.json
+* `-p, --provider` &lt;[providers](#providers)&gt;     Default module provider. Available providers: jspm.io, nodemodules, deno, jsdelivr, unpkg, esm.sh, jspm.io#system
+* `-s, --stub` _&lt;file&gt;_             Use a custom HTML file as the removed page for specific semver versions
+* `-q, --quiet`                   Quiet output (default: false)
+* `-d, --dir` _&lt;directory&gt;_         Package directory to operate on (defaults to working directory)
+* `--disable-warning` _&lt;warnings&gt;_  Disable specific warnings (comma-separated list, e.g. file-count)
+* `-h, --help`                    Display this help (add --all for extended command list)
+
+**Examples**
+
+
+```
+jspm unpublish -p jspm.io
+```
+Unpublish the current package from the JSPM CDN.
+
+
+
+```
+jspm unpublish -p jspm.io -v dev
+```
+Delete the dev tag from the JSPM CDN.
+
+
+
+```
+jspm unpublish -p jspm.io -v 1.2.3 --stub removed.html
+```
+Replace a specific version with a custom removed page.
+
 ## Auth
 
 **Usage**

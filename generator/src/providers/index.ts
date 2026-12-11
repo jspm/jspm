@@ -69,6 +69,14 @@ export interface Provider {
   ): Promise<PublishOutput>;
 
   /**
+   * Unpublish a package from the provider
+   * This is an optional method that providers can implement to support package unpublishing
+   *
+   * @param stubHtml Custom HTML page to use in place of a specific semver version
+   */
+  unpublish?(this: ProviderContext, pkg: ExactPackage, stubHtml?: string): Promise<UnpublishOutput>;
+
+  /**
    * Authenticate with the provider
    * This is an optional method that providers can implement to support authentication
    *
@@ -426,6 +434,27 @@ export class ProviderManager {
   }
 
   /**
+   * Unpublish a package using the specified provider.
+   *
+   * @param pkg Package name, version and registry to unpublish
+   * @param providerName Name of the provider to use
+   * @param stubHtml Custom HTML page to use in place of a specific semver version
+   */
+  async unpublish(
+    pkg: ExactPackage,
+    providerName: string,
+    stubHtml?: string
+  ): Promise<UnpublishOutput> {
+    const provider = this.#getProvider(providerName);
+
+    if (!provider.unpublish) {
+      throw new JspmError(`Provider "${providerName}" does not support unpublish`);
+    }
+
+    return provider.unpublish.call(this.#getProviderContext(providerName), pkg, stubHtml);
+  }
+
+  /**
    * Authenticate with a provider to obtain an authentication token
    *
    * @param providerName Name of the provider to authenticate with
@@ -453,6 +482,13 @@ export interface PublishOutput {
   packageUrl: `${string}/`;
   mapUrl: string;
   codeSnippet?: string;
+}
+
+export interface UnpublishOutput {
+  status: 'tag-deleted' | 'version-stub';
+  packageUrl?: string;
+  tarballUrl?: string;
+  html?: string;
 }
 
 export const defaultProviders: Record<string, Provider> = {

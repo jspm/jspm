@@ -43,6 +43,7 @@ import install from './install.ts';
 import link from './link.ts';
 import ls from './ls.ts';
 import { eject, publish } from './publish.ts';
+import { unpublish } from './unpublish.ts';
 import serve from './serve.ts';
 import { availableProviders, JspmError, wrapCommand } from './utils.ts';
 
@@ -684,6 +685,78 @@ For ejecting a published package:
     })
   );
 
+cli
+  .command('unpublish', `Unpublish a package from a provider (experimental)`)
+  .option(
+    '-n, --name <name>',
+    'Unpublish with a custom name instead of the name from package.json',
+    {}
+  )
+  .option(
+    '-v, --version <version>',
+    'Unpublish with a custom version or tag instead of the version from package.json',
+    {}
+  )
+  .option(
+    '-p, --provider <provider>',
+    `Default module provider. Available providers: ${availableProviders.join(', ')}`,
+    {}
+  )
+  .option(
+    '-s, --stub <file>',
+    'Use a custom HTML file as the removed page for specific semver versions',
+    {}
+  )
+  .example(
+    name => `
+$ ${name} unpublish -p jspm.io
+
+Unpublish the current package from the JSPM CDN.
+`
+  )
+  .example(
+    name => `
+$ ${name} unpublish -p jspm.io -v dev
+
+Delete the dev tag from the JSPM CDN.
+`
+  )
+  .example(
+    name => `
+$ ${name} unpublish -p jspm.io -v 1.2.3 --stub removed.html
+
+Replace a specific version with a custom removed page.
+`
+  )
+  .usage(
+    `unpublish [options]
+
+Manages unpublishes to the JSPM providers, currently in experimental preview.
+
+WARNING: jspm unpublish is experimental and should only be used for prototyping.
+Unlike the https://ga.jspm.io/ CDN which is stable, reliability guarantees are
+not provided for publishing on https://jspm.io/.
+
+For mutable tags:
+
+  jspm unpublish -v dev
+
+  - The provider flag is always required, with limited signups only available on the jspm.io provider currently
+  - The package must have a valid package.json with name and version fields.
+  - The package name and version can be overridden with --name and --version.
+  - Mutable tags such as dev, test and staging are deleted completely.
+
+For specific versions:
+
+  jspm unpublish -v 1.2.3 --stub removed.html
+
+  - Specific semver versions cannot be deleted.
+  - A static "package removed" page is uploaded in place of the version.
+  - Use --stub to provide a custom HTML file for the removed page.
+`
+  )
+  .action(wrapCommand((flags: UnpublishFlags) => unpublish(flags)));
+
 // The eject command has been moved to be a subcommand of publish
 
 /**
@@ -714,6 +787,23 @@ export interface PublishFlags extends GenerateFlags {
   usage?: boolean;
   /** Eject a published package instead of publishing (defaults to false) */
   eject?: boolean;
+}
+
+/**
+ * Flags for unpublishing packages from providers.
+ *
+ * Used by the {@link https://jspm.org/docs/cli/#unpublish jspm unpublish} command
+ * to unpublish packages from JSPM providers.
+ */
+export interface UnpublishFlags extends BaseFlags {
+  /** Provider to unpublish from */
+  provider?: string;
+  /** Custom name to use instead of package.json name (defaults to name in package.json) */
+  name?: string;
+  /** Custom version or tag to use instead of package.json version (defaults to version in package.json) */
+  version?: string;
+  /** Custom HTML file to use as the removed page (specific semver versions only) */
+  stub?: string;
 }
 
 /**

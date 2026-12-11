@@ -55,6 +55,7 @@ import { InstallTarget, PackageProvider, type InstallMode } from './install/inst
 import { type LockResolutions, resolveScopeGroup } from './install/lock.js';
 import {
   type PublishOutput,
+  type UnpublishOutput,
   getDefaultProviderStrings,
   ProviderManager,
   type Provider
@@ -729,6 +730,35 @@ export interface Publish {
    * Override the name from the package.json
    */
   name?: string;
+}
+
+/**
+ * Options for unpublishing a package
+ */
+export interface Unpublish {
+  /**
+   * The package source URL, or virtual source data containing at least a
+   * package.json, used to resolve the package name and version defaults.
+   */
+  package: string | SourceData;
+  /**
+   * Override the name from the package.json
+   */
+  name?: string;
+  /**
+   * Override the version or tag from the package.json. Specific semver
+   * versions are replaced with a removed package page, while mutable tags
+   * are deleted.
+   */
+  version?: string;
+  /**
+   * Provider to unpublish from
+   */
+  provider?: string;
+  /**
+   * Custom HTML page to use in place of a specific semver version
+   */
+  stubHtml?: string;
 }
 
 export interface ModuleAnalysis {
@@ -1856,6 +1886,78 @@ export class Generator {
   }
 
   /**
+   * Unpublish a package from a provider.
+   *
+   * Mutable tags are deleted from the provider, while specific semver versions
+   * are immutable and are replaced with a static "package removed" page.
+   *
+   * @param options Unpublish options
+   * @returns Promise that resolves with the unpublish result
+   */
+  async unpublish({
+    package: pkg,
+    name,
+    version,
+    provider = 'jspm.io',
+    stubHtml
+  }: Unpublish): Promise<UnpublishOutput> {
+    if (typeof pkg === 'object') {
+      const virtualUrl = `https://virtual/${name ?? 'unpublish'}@${
+        version ?? Math.round(Math.random() * 10_000)
+      }`;
+      this.setVirtualSourceData(virtualUrl, pkg);
+      pkg = virtualUrl;
+    }
+
+    if (typeof pkg !== 'string' || !isURL(pkg) || pkg.match(/^\w\:/)) {
+      throw new JspmError(`Package must be a URL string, received "${pkg}"`);
+    }
+
+    if (!pkg.endsWith('/')) pkg += '/';
+
+    const pjsonRes = await fetch(pkg + 'package.json', this.traceMap.resolver.fetchOpts);
+    if (!pjsonRes.ok) {
+      throw new JspmError(`Unable to read package.json for unpublish from ${pkg}`);
+    }
+
+    let pjson;
+    try {
+      pjson = await pjsonRes.json();
+    } catch (err: any) {
+      throw new JspmError('Invalid package.json: ' + err.message);
+    }
+
+    if (pjson.jspm) {
+      const { jspm } = pjson;
+      delete pjson.jspm;
+      Object.assign(pjson, jspm);
+    }
+
+    if (!name) {
+      name = pjson.name;
+      if (!name)
+        throw new JspmError(
+          `Package name is required for unpublish, either in the package.json or as an unpublish option.`
+        );
+      if (!name.match(/^[a-zA-Z0-9_\-]+$/))
+        throw new JspmError(`Invalid package name for unpublish.`);
+    }
+    if (!version) {
+      version = pjson.version;
+      if (!version)
+        throw new JspmError(
+          `Package version is required for unpublish, either in the package.json or as an unpublish option.`
+        );
+    }
+
+    return this.traceMap.resolver.pm.unpublish(
+      { registry: 'app', name, version },
+      provider,
+      stubHtml
+    );
+  }
+
+  /**
    * Authenticate with a provider to obtain an authentication token.
    *
    * @param options Authentication options including provider, username, and verify callback
@@ -2604,6 +2706,7 @@ export {
 export type {
   JspmError,
   PublishOutput as DeployOutput,
+  UnpublishOutput,
   ExactModule,
   ExactPackage,
   ExportsTarget,

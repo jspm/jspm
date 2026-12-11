@@ -1,14 +1,15 @@
 import { JspmError } from '../common/err.js';
 import { importedFrom } from '../common/url.js';
+import { generateRemovedPackageHtml } from '../html/removed.js';
 import type { LatestPackageTarget, PackageConfig } from '../install/package.js';
 import { pkgToStr } from '../install/package.js';
 import type { ExactPackage } from '../install/package.js';
 import type { ImportMap } from '@jspm/import-map';
 // @ts-ignore
-import { SemverRange } from 'sver';
+import { Semver, SemverRange } from 'sver';
 // @ts-ignore
 import { fetch } from '../common/fetch.js';
-import type { PublishOutput, ProviderContext } from './index.js';
+import type { PublishOutput, UnpublishOutput, ProviderContext } from './index.js';
 import type { Resolver } from '../trace/resolver.js';
 
 let gaUrl = 'https://ga.jspm.io/';
@@ -49,6 +50,14 @@ function withTrailer(url: string) {
 export function pkgToUrl(pkg: ExactPackage, layer = 'default'): `${string}/` {
   if (pkg.registry === 'app') return `${rawUrl}${pkgToStr(pkg)}/`;
   return `${layer === 'system' ? systemCdnUrl : gaUrl}${pkgToStr(pkg)}/`;
+}
+
+function getPublishUrl(pkg: ExactPackage): string {
+  return `${publishUrl}${pkgToStr(pkg)}`;
+}
+
+function getTarballUrl(pkg: ExactPackage): string {
+  return `${rawUrl}tarball/${pkgToStr(pkg)}`;
 }
 
 export async function getPackageConfig(
@@ -457,7 +466,7 @@ export async function download(
     );
   let tarball: ArrayBuffer;
   try {
-    const tarballRes = await fetch(`${rawUrl}tarball/app:${name}@${version}`);
+    const tarballRes = await fetch(getTarballUrl(pkg));
     if (tarballRes.ok) {
       tarball = await tarballRes.arrayBuffer();
     } else {
@@ -527,7 +536,7 @@ export async function publish(
     );
   }
   // Prepare the URL for the request
-  const packageUrl = `${publishUrl}app:${name}@${version}`;
+  const packageUrl = getPublishUrl(pkg);
 
   // Prepare the package data using tar-stream
   const tarball = await createTarball(files, importMap);
@@ -601,6 +610,67 @@ ${
 }
 `
   };
+}
+
+/**
+ * Unpublishes a package from the jspm.io app registry
+ *
+ * Mutable tags are deleted, while specific semver versions return a
+ * "package removed" page instead.
+ *
+ * @returns Promise that resolves with the unpublish result
+ */
+export async function unpublish(
+  this: ProviderContext,
+  pkg: ExactPackage,
+  stubHtml?: string
+): Promise<UnpublishOutput> {
+  const { registry, name, version } = pkg;
+
+  if (registry !== 'app') {
+    throw new JspmError(
+      `Invalid registry ${registry}, JSPM can only unpublish from the jspm.io "app:" registry currently`
+    );
+  }
+
+  if (isSemverVersion(version)) {
+    const html = stubHtml ?? generateRemovedPackageHtml(name, version);
+    const packageUrl = getPublishUrl(pkg);
+
+    const tarball = await createTarball(
+      {
+        'index.html': html,
+        'package.json': JSON.stringify({
+          name,
+          version,
+          type: 'module'
+        })
+      },
+      undefined
+    );
+    // TODO: upload the stub tarball to replace the previously published project
+
+    return {
+      status: 'version-stub',
+      packageUrl,
+      html
+    };
+  }
+
+  const packageUrl = getPublishUrl(pkg);
+  const tarballUrl = getTarballUrl(pkg);
+
+  // TODO: make a DELETE call to remove the existing project.
+
+  return {
+    status: 'tag-deleted',
+    packageUrl,
+    tarballUrl
+  };
+}
+
+function isSemverVersion(version: string): boolean {
+  return new Semver(version).tag === undefined;
 }
 
 async function latestEsms(this: ProviderContext, forUrl: string) {

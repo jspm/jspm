@@ -44,6 +44,7 @@ const ownName = map =>
   new ImportMap({ map, mapUrl: 'about:blank' }).resolve('own-name-pkg', loader);
 const link = generator => generator.link('own-name-app');
 const install = generator => generator.install();
+const update = generator => generator.update();
 
 // A link keeps the lock of the scope, and the output map gives itself back
 for (const flattenScopes of [true, false]) {
@@ -86,6 +87,13 @@ assert.strictEqual(
   ),
   main('2.0.0')
 );
+
+// As an install or an update does the pin of a flattened scope
+for (const run of [install, update])
+  assert.strictEqual(
+    ownName(await generate({ scopes: { [cdn]: { 'own-name-pkg': main('1.0.0') } } }, run)),
+    main('2.0.0')
+  );
 
 // A top-level pin is not a lock of the scope
 assert.strictEqual(

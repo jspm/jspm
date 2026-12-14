@@ -549,9 +549,11 @@ export class Installer {
     // retained pins too
     if (!isTopLevel && !split) this.retainedPins.delete(retainedKey);
 
-    // The package itself replaces a lock of its own name that was not kept
+    // The package itself replaces a lock or pin of its own name that was not
+    // kept, as the lock of its scope
     if (ownUrl) {
-      if (existingResolution) this.newInstalls = this.setResolution(pkgName, ownUrl, versionScope);
+      if (existingResolution || getFlattenedPins(this.installs, pkgName, versionScope!))
+        this.newInstalls = this.setResolution(pkgName, ownUrl, versionScope);
       return { installUrl: ownUrl };
     }
 

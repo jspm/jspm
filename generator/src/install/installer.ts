@@ -469,10 +469,16 @@ export class Installer {
       !!pjsonTarget &&
       ((isTopLevel && mode.includes('latest')) || (!isTopLevel && mode === 'latest-all'));
 
-    const inRange = async (installUrl: string) =>
-      ownUrl
-        ? installUrl === ownUrl
-        : !!pjsonTarget && (await this.inRange(installUrl, pjsonTarget.pkgTarget));
+    // The range that an install other than a freeze keeps a lock or pin in,
+    // which a package.json without the dependency does not give. A package is
+    // the only install in range for its own name.
+    const inRange =
+      ownUrl || pjsonTarget
+        ? async (installUrl: string) =>
+            ownUrl
+              ? installUrl === ownUrl
+              : this.inRange(installUrl, (pjsonTarget as InstallTarget).pkgTarget)
+        : undefined;
 
     // Find any existing locks in the version scope, making sure
     // locks are always in-range for their parent scope pjsons:
@@ -484,11 +490,11 @@ export class Installer {
     if (
       !useLatestPjsonTarget &&
       existingResolution &&
-      (isTopLevel || mode === 'freeze' || (await inRange(existingResolution.installUrl)))
+      (isTopLevel || mode === 'freeze' || (await inRange?.(existingResolution.installUrl)))
     ) {
       const retained =
         !isTopLevel &&
-        (await this.retainedPin(pkgName, versionScope!, traceSubpath, mode, pjsonTarget));
+        (await this.retainedPin(pkgName, versionScope!, traceSubpath, mode, inRange));
       if (retained) return retained;
       this.log?.(
         'installer/install',
@@ -517,7 +523,7 @@ export class Installer {
           versionScope!,
           traceSubpath,
           mode,
-          pjsonTarget
+          inRange
         );
         if (retained) return retained;
       } else {
@@ -525,7 +531,7 @@ export class Installer {
         if (pins) {
           let trusted = [...new Set(pins.map(pin => pin.resolution.installUrl))];
           if (mode !== 'freeze' || this.opts.inputMapFallbacks === 'semver-compatible') {
-            const trustedInRange = await Promise.all(trusted.map(inRange));
+            const trustedInRange = await Promise.all(trusted.map(url => inRange?.(url)));
             trusted = trusted.filter((_, i) => trustedInRange[i]);
           }
           if (trusted.length) {
@@ -610,18 +616,14 @@ export class Installer {
     pkgScope: `${string}/`,
     subpath: `./${string}` | '.',
     mode: InstallMode,
-    pjsonTarget: InstallTarget | '' | false | undefined
+    inRange: ((installUrl: string) => Promise<boolean>) | undefined
   ): Promise<InstalledResolution | null> {
     const key = `${pkgScope}\n${pkgName}`;
     const pins = this.retainedPins.get(key);
     const pin = pins && matchFlattenedPin(pins, subpath);
     if (!pin) return null;
     const { installUrl } = pin.resolution;
-    if (
-      mode !== 'freeze' &&
-      pjsonTarget &&
-      !(await this.inRange(installUrl, pjsonTarget.pkgTarget))
-    ) {
+    if (mode !== 'freeze' && inRange && !(await inRange(installUrl))) {
       this.retainedPins.set(
         key,
         pins.filter(pin => pin.resolution.installUrl !== installUrl)

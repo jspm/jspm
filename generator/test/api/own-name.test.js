@@ -27,10 +27,11 @@ async function generate({ imports, scopes }, run, opts) {
       'package.json': JSON.stringify({
         name: 'own-name-pkg',
         version,
-        exports: { '.': './index.js', './loader': './loader.js' }
+        exports: { '.': './index.js', './other': './other.js', './loader': './loader.js' }
       }),
       'index.js': 'export {};',
-      'loader.js': `import 'own-name-pkg';`
+      'other.js': 'export {};',
+      'loader.js': `import 'own-name-pkg';\nimport 'own-name-pkg/other';`
     });
   generator.setVirtualSourceData(app, {
     'package.json': JSON.stringify({ name: 'own-name-app', version: '1.0.0' }),
@@ -42,6 +43,8 @@ async function generate({ imports, scopes }, run, opts) {
 
 const ownName = map =>
   new ImportMap({ map, mapUrl: 'about:blank' }).resolve('own-name-pkg', loader);
+const other = map =>
+  new ImportMap({ map, mapUrl: 'about:blank' }).resolve('own-name-pkg/other', loader);
 const link = generator => generator.link('own-name-app');
 const install = generator => generator.install();
 const update = generator => generator.update();
@@ -94,6 +97,15 @@ for (const run of [install, update])
     ownName(await generate({ scopes: { [cdn]: { 'own-name-pkg': main('1.0.0') } } }, run)),
     main('2.0.0')
   );
+
+// And the subpath pin of a flattened scope that a link before it retained
+{
+  const scopes = { [cdn]: { 'own-name-pkg/other': `${pkg('1.0.0')}other.js` } };
+  assert.strictEqual(other(await generate({ scopes }, link)), `${pkg('1.0.0')}other.js`);
+  const linkInstall = async generator => (await link(generator), await install(generator));
+  for (const run of [install, linkInstall])
+    assert.strictEqual(other(await generate({ scopes }, run)), `${pkg('2.0.0')}other.js`);
+}
 
 // A top-level pin is not a lock of the scope
 assert.strictEqual(

@@ -300,6 +300,14 @@ export function validatePkgName(specifier: string) {
 }
 
 /**
+ * Whether a package name is the own name of the package, which resolves to the
+ * package itself through its "exports".
+ */
+export function isOwnName(pcfg: PackageConfig | null, pkgName: string): boolean {
+  return !!pcfg?.exports && pcfg.name === pkgName;
+}
+
+/**
  * Parses an npm-style module specifier, such as '@jspm/generator/index.js',
  * and splits it into the package name ('@jspm/generator') and module subpath
  * ('./index.js'). Returns undefined if the given specifier is invalid.

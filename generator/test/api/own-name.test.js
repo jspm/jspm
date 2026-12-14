@@ -92,25 +92,3 @@ assert.strictEqual(
   ownName(await generate({ imports: { 'own-name-pkg': main('1.0.0') } }, link)),
   main('2.0.0')
 );
-
-// The root package is the scope of the top-level pins, so one of its own name
-// is its lock, which an install keeps as any top-level lock
-for (const run of [generator => generator.link('./entry.js'), install]) {
-  const root = 'file:///own-name-root/';
-  const pinned = `${cdn}npm:own-name-root@1.0.0/`;
-  const generator = new Generator({
-    mapUrl: root,
-    defaultProvider: 'jspm.io',
-    env: ['production', 'browser', 'module'],
-    inputMap: { imports: { 'own-name-root': `${pinned}index.js` } }
-  });
-  const pjson = JSON.stringify({ name: 'own-name-root', version: '1.0.0', exports: './index.js' });
-  generator.setVirtualSourceData(root, {
-    'package.json': pjson,
-    'index.js': 'export {};',
-    'entry.js': `import 'own-name-root';`
-  });
-  generator.setVirtualSourceData(pinned, { 'package.json': pjson, 'index.js': 'export {};' });
-  await run(generator);
-  assert.strictEqual(generator.getMap().imports['own-name-root'], `${pinned}index.js`);
-}

@@ -429,6 +429,9 @@ export class Installer {
     const versionScope =
       !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
 
+    // The root package installs itself by URL, which is not a lock of its own name
+    if (ownUrl && isTopLevel) return { installUrl: ownUrl };
+
     if (this.resolutions[pkgName] && !ownUrl)
       return this.installTarget(
         pkgName,

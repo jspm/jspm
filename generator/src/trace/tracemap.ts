@@ -88,8 +88,11 @@ export interface TraceMapOptions extends InstallerOptions {
   ) => string | boolean | null | void | Promise<string | boolean | null | void>;
 }
 
+// Failures for what is known not to be there
+const notFoundCodes = new Set(['MODULE_NOT_FOUND', 'PACKAGE_BUILD_FAILED']);
+
 // Failures that are a property of the module graph, rather than of the network
-const unresolvedCodes = new Set(['MODULE_NOT_FOUND', 'MODULE_PARSE_ERROR', 'UNSUPPORTED_SCHEME']);
+const unresolvedCodes = new Set([...notFoundCodes, 'MODULE_PARSE_ERROR', 'UNSUPPORTED_SCHEME']);
 
 interface VisitOpts {
   static?: boolean;
@@ -379,7 +382,7 @@ export default class TraceMap {
       (resolved !== undefined && this.resolver.isUnreadable(resolved))
     )
       throw new JspmError(error.message);
-    if (opts.unknownImporter && error.code === 'MODULE_NOT_FOUND') {
+    if (opts.unknownImporter && notFoundCodes.has(error.code!)) {
       this.log?.(
         'tracemap/warn',
         `Skipping unresolvable ${specifier} with no known importer, imported from ${parentUrl}: ${error.message}`
@@ -918,7 +921,7 @@ export default class TraceMap {
       );
       return (await this.resolver.analyze(resolved)) !== null;
     } catch (e) {
-      if (e instanceof JspmError && e.code === 'MODULE_NOT_FOUND') return false;
+      if (e instanceof JspmError && notFoundCodes.has(e.code!)) return false;
       throw e;
     }
   }

@@ -519,6 +519,8 @@ export interface GeneratorOptions {
    * graph, identified by `error.code`:
    * - `MODULE_NOT_FOUND`: the module, package, version or export does not exist,
    *   or the package name is invalid.
+   * - `PACKAGE_BUILD_FAILED`: the package exists, but the JSPM CDN failed to
+   *   build it.
    * - `MODULE_PARSE_ERROR`: the source fails to parse.
    * - `UNSUPPORTED_SCHEME`: the specifier uses a scheme that cannot be fetched.
    *

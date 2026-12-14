@@ -6,11 +6,15 @@ import assert from 'assert';
 // else is a 404
 const site = 'https://unreadable.test/';
 const responses = {};
-// A package on the JSPM CDN that failed to build, and one that is unavailable
+// Packages on the JSPM CDN that failed to build, as answered for a build that
+// just failed and for one already recorded as failed, and one that is unavailable
 const buildFailed = 'https://ga.jspm.io/npm:jspm-test-build-failed@1.0.0/';
+const buildFailedRecorded = 'https://ga.jspm.io/npm:jspm-test-build-failed-recorded@1.0.0/';
 const unavailable = 'https://ga.jspm.io/npm:jspm-test-unavailable@1.0.0/';
 setFetch(async (url, init) => {
   if (url.startsWith(buildFailed)) return new Response('build failed', { status: 500 });
+  if (url.startsWith(buildFailedRecorded))
+    return new Response('Build failed: jspm-test-build-failed-recorded@1.0.0\n', { status: 500 });
   if (url.startsWith(unavailable)) return new Response('', { status: 500 });
   if (!url.startsWith(site)) return fetch(url, init);
   const response = responses[url.slice(site.length)];
@@ -104,10 +108,10 @@ for (const response of [500, 'throw']) {
 // A package that the JSPM CDN reports as failed to build is known not to be there,
 // unlike one that it fails to serve
 for (const source of [`import 'pkg';`, `import 'pkg/feature';`]) {
-  {
-    const { calls, error } = await link(source, {}, buildFailed);
+  for (const pkgUrl of [buildFailed, buildFailedRecorded]) {
+    const { calls, error } = await link(source, {}, pkgUrl);
     assert.strictEqual(error, undefined);
-    assert.deepStrictEqual(calls, ['MODULE_NOT_FOUND']);
+    assert.deepStrictEqual(calls, ['PACKAGE_BUILD_FAILED']);
   }
   {
     const { calls, error } = await link(source, {}, unavailable);
@@ -115,4 +119,10 @@ for (const source of [`import 'pkg';`, `import 'pkg/feature';`]) {
     assert.strictEqual(error.code, undefined);
     assert.deepStrictEqual(calls, []);
   }
+}
+
+// As the root of an operation it rejects with the same code
+for (const pkgUrl of [buildFailed, buildFailedRecorded]) {
+  const generator = new Generator({ cache: false, fetchRetries: 0, resolutions: { pkg: pkgUrl } });
+  await assert.rejects(generator.install('pkg'), { code: 'PACKAGE_BUILD_FAILED' });
 }

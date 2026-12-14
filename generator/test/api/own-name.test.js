@@ -107,6 +107,20 @@ for (const run of [install, update])
     assert.strictEqual(other(await generate({ scopes }, run)), `${pkg('2.0.0')}other.js`);
 }
 
+// A subpath pin of the scope at another version than its lock is kept by a
+// link and replaced by an install or an update, as it is out of range
+{
+  const scopes = {
+    [pkg('2.0.0')]: {
+      'own-name-pkg': main('2.0.0'),
+      'own-name-pkg/other': `${pkg('1.0.0')}other.js`
+    }
+  };
+  assert.strictEqual(other(await generate({ scopes }, link)), `${pkg('1.0.0')}other.js`);
+  for (const run of [install, update])
+    assert.strictEqual(other(await generate({ scopes }, run)), `${pkg('2.0.0')}other.js`);
+}
+
 // A top-level pin is not a lock of the scope
 assert.strictEqual(
   ownName(await generate({ imports: { 'own-name-pkg': main('1.0.0') } }, link)),

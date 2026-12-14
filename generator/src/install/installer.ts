@@ -14,7 +14,7 @@ import {
   resolveScopeGroup,
   VersionConstraints
 } from './lock.js';
-import { ExactPackage, newPackageTarget, PackageTarget } from './package.js';
+import { ExactPackage, isOwnName, newPackageTarget, PackageTarget } from './package.js';
 
 export interface PackageProvider {
   provider: string;
@@ -408,7 +408,6 @@ export class Installer {
    * @param {`${string}/` | null} pkgScope URL of the package scope in which this install is occurring, null if it's a top-level install.
    * @param {`./${string}` | '.'} traceSubpath
    * @param {string} parentUrl URL of the parent for this install.
-   * @param {`${string}/`} ownUrl URL of the package when it installs its own name, which only the package itself is in range for.
    * @returns {Promise<string | InstalledResolution>}
    */
   async install(
@@ -416,8 +415,7 @@ export class Installer {
     mode: InstallMode,
     pkgScope: `${string}/` | null = null,
     traceSubpath: `./${string}` | '.',
-    parentUrl: string,
-    ownUrl?: `${string}/`
+    parentUrl: string
   ): Promise<InstalledResolution> {
     this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
 
@@ -428,6 +426,20 @@ export class Installer {
     const isTopLevel = !pkgScope || pkgScope == this.installBaseUrl;
     const versionScope =
       !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
+
+    // Fetch the version scope's pjson for dependency ranges:
+    const definitelyVersionScope = versionScope || (await this.resolver.getPackageBase(parentUrl));
+    const pcfg = (await this.resolver.getPackageConfig(definitelyVersionScope)) || {};
+
+    // A package is the only install in range for its own name, by its own
+    // package.json where the version scope is that of a linked group
+    const ownScope = pkgScope || definitelyVersionScope;
+    const ownUrl = isOwnName(
+      ownScope === definitelyVersionScope ? pcfg : await this.resolver.getPackageConfig(ownScope),
+      pkgName
+    )
+      ? ownScope
+      : undefined;
 
     // The root package installs itself by URL, which is not a lock of its own name
     if (ownUrl && isTopLevel) return { installUrl: ownUrl };
@@ -445,10 +457,6 @@ export class Installer {
         isTopLevel ? null : versionScope,
         parentUrl
       );
-
-    // Fetch the version scope's pjson for dependency ranges:
-    const definitelyVersionScope = versionScope || (await this.resolver.getPackageBase(parentUrl));
-    const pcfg = (await this.resolver.getPackageConfig(definitelyVersionScope)) || {};
 
     // By default, we take an install target from the current scope's pjson:
     const pjsonTargetStr =
@@ -470,8 +478,7 @@ export class Installer {
       ((isTopLevel && mode.includes('latest')) || (!isTopLevel && mode === 'latest-all'));
 
     // The range that an install other than a freeze keeps a lock or pin in,
-    // which a package.json without the dependency does not give. A package is
-    // the only install in range for its own name.
+    // which a package.json without the dependency does not give
     const inRange =
       ownUrl || pjsonTarget
         ? async (installUrl: string) =>
@@ -645,6 +652,8 @@ export class Installer {
     installUrl: string
   ): Promise<boolean> {
     if (mode === 'freeze' || pkgScope == this.installBaseUrl) return true;
+    if (isOwnName(await this.resolver.getPackageConfig(pkgScope), pkgName))
+      return installUrl === pkgScope;
     const versionScope = resolveScopeGroup(pkgScope, this.opts.linkedScopes);
     const pcfg = (await this.resolver.getPackageConfig(versionScope)) || {};
     const pjsonTargetStr =

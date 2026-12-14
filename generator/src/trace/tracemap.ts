@@ -2,7 +2,7 @@ import { type InstallerOptions, InstallTarget, InstallMode } from '../install/in
 import { importedFrom, isFetchProtocol, isPlain, isURL, resolveUrl } from '../common/url.js';
 import { Installer } from '../install/installer.js';
 import { JspmError, throwInternalError } from '../common/err.js';
-import { parsePkg } from '../install/package.js';
+import { isOwnName, parsePkg } from '../install/package.js';
 import { expandExportsResolutions } from '../common/package.js';
 // @ts-ignore
 import { ImportMap, IImportMap, getMapMatch, getScopeMatches } from '@jspm/import-map';
@@ -1535,9 +1535,7 @@ export default class TraceMap {
       );
     const { pkgName, subpath } = parsed;
 
-    // A package resolves its own name as an install of itself
     const pcfg = (await this.resolver.getPackageConfig(parentPkgUrl)) || {};
-    const ownName = !!pcfg.exports && pcfg.name === pkgName;
 
     // Imports
     if (pcfg.imports && pkgName[0] === '#') {
@@ -1565,8 +1563,8 @@ export default class TraceMap {
       return resolved;
     }
 
-    // Builtins
-    const builtin = !ownName && this.resolver.resolveBuiltin(specifier);
+    // Builtins, which the own name of a package is ahead of as an install of itself
+    const builtin = !isOwnName(pcfg, pkgName) && this.resolver.resolveBuiltin(specifier);
     if (builtin) {
       if (typeof builtin === 'string') return builtin;
       const { installUrl } = await this.installer!.installBuiltin(
@@ -1595,8 +1593,7 @@ export default class TraceMap {
       installOpts,
       toplevel ? null : parentPkgUrl,
       subpath,
-      parentUrl,
-      ownName ? parentPkgUrl : undefined
+      parentUrl
     );
     // A CommonJS require of a folder resolves without its trailing slash
     const exportSubpath =

@@ -1535,25 +1535,9 @@ export default class TraceMap {
       );
     const { pkgName, subpath } = parsed;
 
-    // Own name import
+    // A package resolves its own name as an install of itself
     const pcfg = (await this.resolver.getPackageConfig(parentPkgUrl)) || {};
-    if (pcfg.exports && pcfg.name === pkgName) {
-      const resolved = await this.resolver.realPath(
-        await this.resolver.resolveExport(
-          parentPkgUrl,
-          subpath,
-          cjsEnv,
-          parentIsCjs,
-          specifier,
-          parentUrl
-        )
-      );
-      this.log?.(
-        'tracemap/resolve',
-        `${specifier} ${parentUrl} -> ${resolved} (package own-name resolution)`
-      );
-      return resolved;
-    }
+    const ownName = !!pcfg.exports && pcfg.name === pkgName;
 
     // Imports
     if (pcfg.imports && pkgName[0] === '#') {
@@ -1582,7 +1566,7 @@ export default class TraceMap {
     }
 
     // Builtins
-    const builtin = this.resolver.resolveBuiltin(specifier);
+    const builtin = !ownName && this.resolver.resolveBuiltin(specifier);
     if (builtin) {
       if (typeof builtin === 'string') return builtin;
       const { installUrl } = await this.installer!.installBuiltin(
@@ -1611,7 +1595,8 @@ export default class TraceMap {
       installOpts,
       toplevel ? null : parentPkgUrl,
       subpath,
-      parentUrl
+      parentUrl,
+      ownName ? parentPkgUrl : undefined
     );
     // A CommonJS require of a folder resolves without its trailing slash
     const exportSubpath =

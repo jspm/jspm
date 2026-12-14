@@ -408,6 +408,7 @@ export class Installer {
    * @param {`${string}/` | null} pkgScope URL of the package scope in which this install is occurring, null if it's a top-level install.
    * @param {`./${string}` | '.'} traceSubpath
    * @param {string} parentUrl URL of the parent for this install.
+   * @param {`${string}/`} ownUrl URL of the package when it installs its own name, which only the package itself is in range for.
    * @returns {Promise<string | InstalledResolution>}
    */
   async install(
@@ -415,7 +416,8 @@ export class Installer {
     mode: InstallMode,
     pkgScope: `${string}/` | null = null,
     traceSubpath: `./${string}` | '.',
-    parentUrl: string
+    parentUrl: string,
+    ownUrl?: `${string}/`
   ): Promise<InstalledResolution> {
     this.log?.('installer/install', `installing ${pkgName} from ${parentUrl} in scope ${pkgScope}`);
 
@@ -427,7 +429,7 @@ export class Installer {
     const versionScope =
       !isTopLevel && pkgScope ? resolveScopeGroup(pkgScope, this.opts.linkedScopes) : pkgScope;
 
-    if (this.resolutions[pkgName])
+    if (this.resolutions[pkgName] && !ownUrl)
       return this.installTarget(
         pkgName,
         newPackageTarget(
@@ -464,6 +466,11 @@ export class Installer {
       !!pjsonTarget &&
       ((isTopLevel && mode.includes('latest')) || (!isTopLevel && mode === 'latest-all'));
 
+    const inRange = async (installUrl: string) =>
+      ownUrl
+        ? installUrl === ownUrl
+        : !!pjsonTarget && (await this.inRange(installUrl, pjsonTarget.pkgTarget));
+
     // Find any existing locks in the version scope, making sure
     // locks are always in-range for their parent scope pjsons:
     const existingResolution = getResolution(
@@ -474,12 +481,7 @@ export class Installer {
     if (
       !useLatestPjsonTarget &&
       existingResolution &&
-      (isTopLevel ||
-        mode === 'freeze' ||
-        (await this.inRange(
-          existingResolution.installUrl,
-          (pjsonTarget as InstallTarget).pkgTarget
-        )))
+      (isTopLevel || mode === 'freeze' || (await inRange(existingResolution.installUrl)))
     ) {
       const retained =
         !isTopLevel &&
@@ -520,13 +522,8 @@ export class Installer {
         if (pins) {
           let trusted = [...new Set(pins.map(pin => pin.resolution.installUrl))];
           if (mode !== 'freeze' || this.opts.inputMapFallbacks === 'semver-compatible') {
-            const inRange = await Promise.all(
-              trusted.map(
-                async installUrl =>
-                  !!pjsonTarget && (await this.inRange(installUrl, pjsonTarget.pkgTarget))
-              )
-            );
-            trusted = trusted.filter((_, i) => inRange[i]);
+            const trustedInRange = await Promise.all(trusted.map(inRange));
+            trusted = trusted.filter((_, i) => trustedInRange[i]);
           }
           if (trusted.length) {
             split = true;
@@ -548,6 +545,12 @@ export class Installer {
     // An install that decides the lock anew without the pins decides for its
     // retained pins too
     if (!isTopLevel && !split) this.retainedPins.delete(retainedKey);
+
+    // The package itself replaces a lock of its own name that was not kept
+    if (ownUrl) {
+      if (existingResolution) this.newInstalls = this.setResolution(pkgName, ownUrl, versionScope);
+      return { installUrl: ownUrl };
+    }
 
     // Use the pjson target if it exists:
     if (pjsonTarget) {

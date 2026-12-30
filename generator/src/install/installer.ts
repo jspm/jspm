@@ -53,7 +53,9 @@ export type ResolutionMode = 'new' | 'new-prefer-existing' | 'existing';
  *   for new installs wherever possible. Completely new installs behave
  *   according to "default".
  */
-export type InstallMode = 'default' | 'latest-primaries' | 'latest-all' | 'freeze';
+export const INSTALL_MODES = ['default', 'latest-primaries', 'latest-all', 'freeze'] as const;
+
+export type InstallMode = (typeof INSTALL_MODES)[number];
 
 export type InstallTarget = {
   pkgTarget: PackageTarget | URL;

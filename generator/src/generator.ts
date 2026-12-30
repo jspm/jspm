@@ -51,7 +51,7 @@ import {
   type ParsedMap,
   type HtmlAnalysis
 } from './html/analyze.js';
-import { InstallTarget, PackageProvider, type InstallMode } from './install/installer.js';
+import { INSTALL_MODES, InstallTarget, PackageProvider, type InstallMode } from './install/installer.js';
 import { type LockResolutions, resolveScopeGroup } from './install/lock.js';
 import {
   type PublishOutput,
@@ -740,6 +740,8 @@ export interface ModuleAnalysis {
   cjsLazyDeps: string[] | null;
 }
 
+export type Subpath = '.' | `./${string}`;
+
 export interface Install {
   target: string | InstallTarget;
   alias?: string;
@@ -747,12 +749,12 @@ export interface Install {
    * The package subpath to install. A trailing slash such as "./directives/" installs every
    * export of the package under that prefix, excluding the package main.
    */
-  subpath?: '.' | `./${string}`;
+  subpath?: Subpath;
   /**
    * The package subpaths to install, each as for subpath, or true to install every export of the
    * package including its main.
    */
-  subpaths?: ('.' | `./${string}`)[] | true;
+  subpaths?: Subpath[] | true;
 }
 
 /**
@@ -2599,6 +2601,9 @@ function detectDefaultProvider(
 export {
   // utility export
   analyzeHtml,
+  parsePkg,
+  validatePkgName,
+  INSTALL_MODES,
   // hook export
   setFetch
 };

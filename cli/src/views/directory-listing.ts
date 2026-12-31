@@ -1,5 +1,22 @@
 import { readdir, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, join, posix } from 'node:path';
+
+const htmlEscapes: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+};
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, char => htmlEscapes[char]);
+}
+
+// Encodes a decoded URL path for use in a link or redirect
+export function encodePath(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
 
 // Generate HTML directory listing
 export default async function generateDirectoryListing(
@@ -8,7 +25,8 @@ export default async function generateDirectoryListing(
   appBasePath: string
 ): Promise<string> {
   const files = await readdir(directoryPath, { withFileTypes: true });
-  const packageName = basename(appBasePath.replace(/^\//, ''));
+  const packageName = escapeHtml(basename(appBasePath.replace(/^\//, '')));
+  appBasePath = encodePath(appBasePath);
 
   // Get file sizes
   const fileSizes = new Map<string, number>();
@@ -30,8 +48,8 @@ export default async function generateDirectoryListing(
 
   if (pathSegments.length > 0) {
     for (let i = 0; i < pathSegments.length; i++) {
-      const segment = pathSegments[i];
-      currentPath += `/${segment}`;
+      const segment = escapeHtml(pathSegments[i]);
+      currentPath += `/${encodeURIComponent(pathSegments[i])}`;
       const isLast = i === pathSegments.length - 1;
 
       if (isLast) {
@@ -326,8 +344,7 @@ export default async function generateDirectoryListing(
 
   // Add parent directory link if not at root
   if (requestPath !== '/') {
-    const parentPath = dirname(requestPath);
-    const parentUrl = `${appBasePath}${parentPath}`;
+    const parentUrl = `${appBasePath}${encodePath(posix.dirname(requestPath))}`;
     html += `
 <li class="listing-item">
   <a href="${parentUrl}" class="listing-link">
@@ -349,11 +366,12 @@ export default async function generateDirectoryListing(
 
   // Add entries
   for (const file of sortedFiles) {
-    const name = file.name;
-    const filePath = join(requestPath, name);
+    const name = escapeHtml(file.name);
     // Prepend the app base path for URLs
-    const href = `${appBasePath}${filePath}${file.isDirectory() ? '/' : ''}`;
-    const fileSize = fileSizes.get(name);
+    const href = `${appBasePath}${encodePath(posix.join(requestPath, file.name))}${
+      file.isDirectory() ? '/' : ''
+    }`;
+    const fileSize = fileSizes.get(file.name);
 
     if (file.isDirectory()) {
       html += `

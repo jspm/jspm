@@ -1916,15 +1916,28 @@ export class Generator {
 
     const packageFiles = await this.traceMap.resolver.pm.download(pkg, provider);
 
-    const [{ writeFileSync, mkdirSync }, { resolve, dirname }, { fileURLToPath, pathToFileURL }] =
-      await Promise.all([
-        import(eval('"node:fs"')),
-        import(eval('"node:path"')),
-        import(eval('"node:url"'))
-      ]);
+    const [
+      { writeFileSync, mkdirSync },
+      { resolve, dirname, sep },
+      { fileURLToPath, pathToFileURL }
+    ] = await Promise.all([
+      import(eval('"node:fs"')),
+      import(eval('"node:path"')),
+      import(eval('"node:url"'))
+    ]);
     outDir = resolve(fileURLToPath(this.baseUrl), outDir);
+    const outDirPrefix = outDir.endsWith(sep) ? outDir : outDir + sep;
+    const outFiles: [string, Uint8Array][] = [];
     for (const [path, source] of Object.entries(packageFiles)) {
       const resolved = resolve(outDir, path);
+      if (!resolved.startsWith(outDirPrefix)) {
+        throw new JspmError(
+          `Unable to eject ${name}@${version}, package file "${path}" resolves outside of the eject directory ${outDir}`
+        );
+      }
+      outFiles.push([resolved, source]);
+    }
+    for (const [resolved, source] of outFiles) {
       mkdirSync(dirname(resolved), { recursive: true });
       writeFileSync(resolved, source);
     }

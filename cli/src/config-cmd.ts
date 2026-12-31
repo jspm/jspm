@@ -128,7 +128,7 @@ async function deleteConfig(
   scope: 'user' | 'local',
   flags: ConfigFlags
 ): Promise<void> {
-  const config = await loadConfig();
+  const config = await loadConfig(scope);
 
   // Check if the key exists
   if (getConfigValue(config, key) === undefined) {

@@ -181,3 +181,43 @@ it('config - configuration inherited from parent directory', async () => {
     }
   });
 });
+
+it('config - local updates do not copy the user configuration', async () => {
+  await run({
+    commands: [
+      'jspm config set providers.testprovider.authToken token123',
+      'jspm config set cacheDir ./cache --local',
+      'jspm config set defaultProvider jsdelivr --local',
+      'jspm config delete cacheDir --local'
+    ],
+    validationFn: async (files: Map<string, string>) => {
+      const local = JSON.parse(files.get('.jspmrc')!);
+      assert.strictEqual(local.providers?.testprovider, undefined);
+      assert.strictEqual(local.cacheDir, undefined);
+      assert.strictEqual(local.defaultProvider, 'jsdelivr');
+
+      const user = JSON.parse(files.get('.jspm-user-config/config')!);
+      assert.strictEqual(user.providers.testprovider.authToken, 'token123');
+    }
+  });
+});
+
+it('config - user updates do not copy the local configuration', async () => {
+  await run({
+    files: new Map([['.jspmrc', JSON.stringify({ cacheDir: './local-cache' })]]),
+    commands: [
+      'jspm config set defaultProvider jsdelivr',
+      'jspm config set defaultPublishProvider jspm.io',
+      'jspm config delete defaultProvider'
+    ],
+    validationFn: async (files: Map<string, string>) => {
+      const user = JSON.parse(files.get('.jspm-user-config/config')!);
+      assert.strictEqual(user.cacheDir, undefined);
+      assert.strictEqual(user.defaultProvider, undefined);
+      assert.strictEqual(user.defaultPublishProvider, 'jspm.io');
+
+      const local = JSON.parse(files.get('.jspmrc')!);
+      assert.strictEqual(local.cacheDir, './local-cache');
+    }
+  });
+});

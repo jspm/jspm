@@ -5,7 +5,7 @@ import type { IImportMap } from './types.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { analyzeHtml } from '@jspm/generator';
 import { transformSync } from 'amaro';
@@ -31,7 +31,7 @@ import {
   readInputMap,
   stopSpinner
 } from './utils.ts';
-import renderDirectoryListing from './views/directory-listing.ts';
+import renderDirectoryListing, { encodePath } from './views/directory-listing.ts';
 import createHotMap from './views/hot-map.ts';
 import notFoundPage from './views/not-found.ts';
 
@@ -69,15 +69,15 @@ export default async function serve(flags: ServeFlags = {}) {
   const server = createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url || '', `http://${req.headers.host}`);
-      let reqPath = decodeURIComponent(reqUrl.pathname);
+      // Encoded separators only become dot segments after decoding, so the decoded
+      // path is normalized again.
+      const reqPath = posix.normalize(decodeURIComponent(reqUrl.pathname));
+      const reqUrlPath = encodePath(reqPath);
 
       // Chrome DevTools workspace folder auto-detection
       // https://developer.chrome.com/blog/devtools-workspace
       if (reqPath === '/.well-known/appspecific/com.chrome.devtools.json') {
-        res.writeHead(200, {
-          'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*'
-        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ workspace: { root: resolvedDir, uuid: devtoolsUuid } }, null, 2));
         return;
       }
@@ -101,8 +101,7 @@ export default async function serve(flags: ServeFlags = {}) {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
-          Connection: 'keep-alive',
-          'Access-Control-Allow-Origin': '*'
+          Connection: 'keep-alive'
         });
         res.write('event: connected\ndata: {}\n\n');
         clients.add(res as ServerResponse);
@@ -112,19 +111,13 @@ export default async function serve(flags: ServeFlags = {}) {
         return;
       }
 
-      // Serve the root directory directly
-      if (reqPath === '/') {
-        reqPath = '/';
-      }
-
-      // Rlve to the actual file system path
       let filePath = join(resolvedDir, reqPath);
       const tsMap = filePath.endsWith('.ts.map') || filePath.endsWith('.mts.map');
       if (tsMap) filePath = filePath.slice(0, -4);
       const relativePath = relative(resolvedDir, filePath).replace(/\\/g, '/');
 
-      // Basic security check to prevent directory traversal
-      if (!filePath.startsWith(resolvedDir)) {
+      // Backslashes are further path separators on Windows
+      if (relativePath === '..' || relativePath.startsWith('../')) {
         res.writeHead(403);
         res.end('403 Forbidden');
         return;
@@ -139,13 +132,13 @@ export default async function serve(flags: ServeFlags = {}) {
             try {
               await stat(indexPath);
               // If index.html exists, redirect to it directly
-              res.writeHead(302, { Location: `${reqPath === '/' ? '' : reqPath}/index.html` });
+              res.writeHead(302, { Location: `${reqPath === '/' ? '' : reqUrlPath}/index.html` });
               res.end();
               return;
             } catch (err) {
               // If index.html doesn't exist, redirect to the directory with trailing slash
               if (reqPath !== '/') {
-                res.writeHead(301, { Location: `${reqPath === '/' ? '' : reqPath}/` });
+                res.writeHead(301, { Location: `${reqUrlPath}/` });
                 res.end();
                 return;
               }
@@ -174,10 +167,7 @@ export default async function serve(flags: ServeFlags = {}) {
             names: [],
             mappings: `AAAA${';AACA'.repeat(Math.max(0, lines - 1))}`
           };
-          res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(map));
         } else if (filePath.endsWith('.jsx') || filePath.endsWith('.tsx')) {
           lintMessage({

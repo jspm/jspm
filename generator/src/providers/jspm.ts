@@ -106,6 +106,14 @@ export async function getPackageConfig(
   }
 }
 
+export async function getFileList(
+  this: ProviderContext,
+  pkgUrl: string
+): Promise<Set<string> | undefined> {
+  const res = await fetch(`${pkgUrl}__list`, this.fetchOpts);
+  if (res.ok) return new Set((await res.text()).split('\n').filter(Boolean));
+}
+
 export function configure(config: any) {
   versionsCacheMap = {};
   lookupCache = {};

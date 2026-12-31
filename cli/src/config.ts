@@ -143,8 +143,8 @@ export async function updateConfig(
     }
   }
 
-  // Load existing config
-  const config = await loadConfig();
+  // Only the scope being written is loaded, so that neither scope is copied into the other
+  const config = await loadConfig(scope);
 
   // Create updated config
   const updatedConfig = mergeConfigs(config, updates);
@@ -176,6 +176,10 @@ function mergeConfigs(target: JspmConfig, source: Partial<JspmConfig>): JspmConf
   // Override simple properties
   if (source.defaultProvider !== undefined) {
     result.defaultProvider = source.defaultProvider;
+  }
+
+  if (source.defaultPublishProvider !== undefined) {
+    result.defaultPublishProvider = source.defaultPublishProvider;
   }
 
   if (source.cacheDir !== undefined) {

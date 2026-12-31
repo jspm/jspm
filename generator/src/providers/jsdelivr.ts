@@ -5,6 +5,8 @@ import type { ProviderContext } from './index.js';
 import { fetchVersions } from './jspm.js';
 // @ts-ignore
 import { SemverRange } from 'sver';
+// @ts-ignore
+import { fetch } from '../common/fetch.js';
 
 const cdnUrl = 'https://cdn.jsdelivr.net/';
 
@@ -37,4 +39,19 @@ export async function resolveLatestTarget(
     `Unable to resolve ${registry}:${name}@${range} to a valid version${importedFrom(parentUrl)}`,
     'MODULE_NOT_FOUND'
   );
+}
+
+export async function getFileList(
+  this: ProviderContext,
+  pkgUrl: string
+): Promise<Set<string> | undefined> {
+  const { registry, name, version } = parseUrlPkg(pkgUrl) || {};
+  if (!name) return;
+  const res = await fetch(
+    `https://data.jsdelivr.com/v1/packages/${registry}/${name}@${version}?structure=flat`,
+    this.fetchOpts
+  );
+  if (!res.ok) return;
+  const { files } = await res.json();
+  return new Set(files.map((file: { name: string }) => file.name.slice(1)));
 }

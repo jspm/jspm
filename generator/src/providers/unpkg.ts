@@ -4,6 +4,8 @@ import type { ExactPackage, LatestPackageTarget } from '../install/package.js';
 import type { ProviderContext } from './index.js';
 import { fetchVersions } from './jspm.js';
 import { SemverRange } from 'sver';
+// @ts-ignore
+import { fetch } from '../common/fetch.js';
 
 const cdnUrl = 'https://unpkg.com/';
 
@@ -38,4 +40,14 @@ export async function resolveLatestTarget(
     `Unable to resolve ${registry}:${name}@${range} to a valid version${importedFrom(parentUrl)}`,
     'MODULE_NOT_FOUND'
   );
+}
+
+export async function getFileList(
+  this: ProviderContext,
+  pkgUrl: string
+): Promise<Set<string> | undefined> {
+  const res = await fetch(`${pkgUrl}?meta`, this.fetchOpts);
+  if (!res.ok) return;
+  const { files } = await res.json();
+  return new Set(files.map((file: { path: string }) => file.path.slice(1)));
 }

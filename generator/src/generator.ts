@@ -2433,6 +2433,38 @@ export async function getPackageConfig(
 }
 
 /**
+ * Get the file listing of a package, as paths relative to the package base.
+ *
+ * @param pkg Package, or any URL within it, to list the files of
+ * @param lookupOptions Optional provider and cache defaults for lookup
+ * @returns File list, or undefined when the provider has no listing for the package
+ *
+ * @example
+ * ```js
+ * import { getFileList } from '@jspm/generator';
+ *
+ * const files = await getFileList({ registry: 'npm', name: 'lit-element', version: '2.5.1' });
+ * // Set { 'LICENSE', 'README.md', 'lit-element.js', ... }
+ * ```
+ */
+export async function getFileList(
+  pkg: string | URL | ExactPackage,
+  { provider, cache }: LookupOptions = {}
+): Promise<Set<string> | undefined> {
+  const generator = new Generator({ cache: !cache, defaultProvider: provider });
+  const { resolver, installer } = generator.traceMap;
+  if (typeof pkg === 'object' && 'name' in pkg)
+    return resolver.getFileList(
+      await resolver.pm.pkgToUrl(
+        pkg,
+        installer!.defaultProvider.provider,
+        installer!.defaultProvider.layer
+      )
+    );
+  return resolver.getFileList(await resolver.getPackageBase(new URL(pkg).href));
+}
+
+/**
  * Get the package base URL for the given module URL.
  *
  * @param url module URL
